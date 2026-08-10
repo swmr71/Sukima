@@ -51,6 +51,7 @@ test("ツールが一通り公開されている", async () => {
     "preview_frame",
     "preview_timeline",
     "probe_media",
+    "render_project",
   ]);
 });
 
@@ -114,4 +115,43 @@ test("ワークスペース外へのアクセスはエラーとして返る", as
   const res = await client.callTool({ name: "probe_media", arguments: { input: "../../secret.mp4" } });
   assert.equal(res.isError, true);
   assert.match(res.content[0].text, /ワークスペースの外/);
+});
+
+test("render_project が複数ソースを合成する", async () => {
+  await ffmpeg([
+    "-hide_banner", "-nostdin", "-y",
+    "-f", "lavfi", "-i", "color=c=navy:size=320x240:rate=15:duration=3",
+    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+    path.join(workspace, "second.mp4"),
+  ]);
+
+  const res = await client.callTool({
+    name: "render_project",
+    arguments: {
+      output: "project.mp4",
+      preset: "ultrafast",
+      project: {
+        width: 320,
+        height: 240,
+        layers: [
+          {
+            name: "ベース",
+            clips: [
+              { type: "video", source: "demo.mp4", start: 0, duration: 2 },
+              { type: "video", source: "second.mp4", start: 2, duration: 2 },
+            ],
+          },
+          { name: "ワイプ", clips: [{ type: "video", source: "second.mp4", start: 0, duration: 1, x: 200, y: 10, width: 100, height: 75 }] },
+          { name: "テロップ", clips: [{ type: "text", text: "合成", start: 0, end: 4 }] },
+        ],
+      },
+    },
+  });
+
+  assert.notEqual(res.isError, true, res.content[0].text);
+  const result = parse(res);
+  assert.deepEqual(result.sources, ["demo.mp4", "second.mp4"]);
+  assert.equal(result.resolution, "320x240");
+  assert.equal(result.layers.length, 3);
+  assert.ok(res.content.some((c) => c.type === "image"), "プレビュー画像が添付されていない");
 });

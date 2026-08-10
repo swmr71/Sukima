@@ -1,0 +1,182 @@
+/** 複数ソース・複数レイヤーの合成。 */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, test } from "node:test";
+
+const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "sukima-compose-test-"));
+process.env.SUKIMA_WORKSPACE = workspace;
+
+const { ffmpeg, probe } = await import("../src/ffmpeg.js");
+const { normalizeProject } = await import("../src/project.js");
+const { buildComposeGraph, renderProject, renderProjectFrame } = await import("../src/compose.js");
+
+/** 素材1: 6秒・音声あり。素材2: 4秒・音声なし。 */
+before(async () => {
+  await ffmpeg([
+    "-hide_banner", "-nostdin", "-y",
+    "-f", "lavfi", "-i", "color=c=navy:size=640x360:rate=15:duration=6",
+    "-f", "lavfi", "-i", "sine=frequency=330:duration=6",
+    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+    path.join(workspace, "a.mp4"),
+  ]);
+  await ffmpeg([
+    "-hide_banner", "-nostdin", "-y",
+    "-f", "lavfi", "-i", "testsrc=size=320x240:rate=15:duration=4",
+    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+    path.join(workspace, "b.mp4"),
+  ]);
+});
+
+after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+
+const twoClips = {
+  layers: [
+    {
+      name: "ベース",
+      clips: [
+        { type: "video", source: "a.mp4", start: 0, duration: 3 },
+        { type: "video", source: "b.mp4", start: 3, duration: 2 },
+      ],
+    },
+  ],
+};
+
+test("キャンバスと長さを素材から決める", async () => {
+  const np = await normalizeProject(twoClips);
+  assert.equal(np.canvas.width, 640);
+  assert.equal(np.canvas.height, 360);
+  assert.equal(np.canvas.duration, 5); // 3 + 2
+  assert.equal(np.sources.length, 2);
+});
+
+test("同じ素材を何度置いても入力は1つにまとまる", async () => {
+  const np = await normalizeProject({
+    layers: [
+      {
+        clips: [
+          { type: "video", source: "a.mp4", start: 0, duration: 2 },
+          { type: "video", source: "a.mp4", start: 2, in: 3, duration: 2 },
+        ],
+      },
+    ],
+  });
+  assert.equal(np.sources.length, 1);
+  assert.equal(np.layers[0].clips[1].sourceIndex, 0);
+});
+
+test("クリップの duration 省略時は素材の残り全部", async () => {
+  const np = await normalizeProject({
+    layers: [{ clips: [{ type: "video", source: "a.mp4", in: 2 }] }],
+  });
+  assert.equal(np.layers[0].clips[0].duration, 4);
+  assert.equal(np.layers[0].clips[0].end, 4);
+});
+
+test("素材の長さを超える指定は弾く", async () => {
+  await assert.rejects(
+    () => normalizeProject({ layers: [{ clips: [{ type: "video", source: "b.mp4", duration: 10 }] }] }),
+    /素材の残り/
+  );
+  await assert.rejects(
+    () => normalizeProject({ layers: [{ clips: [{ type: "video", source: "b.mp4", in: 9 }] }] }),
+    /素材の長さ/
+  );
+});
+
+test("映像クリップが無いプロジェクトは弾く", async () => {
+  await assert.rejects(
+    () => normalizeProject({ layers: [{ clips: [{ type: "text", text: "字だけ", start: 0, end: 2 }] }] }),
+    /映像クリップが1つもありません/
+  );
+  await assert.rejects(() => normalizeProject({ layers: [] }), /layers が空です/);
+});
+
+test("出力サイズが奇数なら弾く", async () => {
+  await assert.rejects(
+    () => normalizeProject({ width: 641, height: 360, layers: [{ clips: [{ type: "video", source: "a.mp4" }] }] }),
+    /偶数/
+  );
+});
+
+test("グラフはレイヤー順に overlay を重ねる", async () => {
+  const np = await normalizeProject({
+    ...twoClips,
+    layers: [
+      ...twoClips.layers,
+      { name: "ワイプ", clips: [{ type: "video", source: "b.mp4", start: 1, duration: 2, x: 400, y: 20, width: 200, height: 120 }] },
+    ],
+  });
+  const { graph, hasAudio } = buildComposeGraph(np);
+  assert.match(graph, /^color=c=black:s=640x360/);
+  assert.equal((graph.match(/overlay=/g) || []).length, 3);
+  assert.match(graph, /format=yuv420p\[vout\]/);
+  assert.equal(hasAudio, true); // a.mp4 だけ音がある
+  assert.ok(!graph.includes("amix"), "音源が1つなら amix は不要");
+});
+
+test("音源が複数あれば amix でまとめる", async () => {
+  const np = await normalizeProject({
+    layers: [
+      {
+        clips: [
+          { type: "video", source: "a.mp4", start: 0, duration: 3 },
+          { type: "video", source: "a.mp4", start: 1, duration: 3, opacity: 0.5 },
+        ],
+      },
+    ],
+  });
+  const { graph } = buildComposeGraph(np);
+  assert.match(graph, /amix=inputs=2/);
+  assert.match(graph, /\[aout\]$/);
+});
+
+test("音声の無い素材だけなら音声トラックを作らない", async () => {
+  const np = await normalizeProject({ layers: [{ clips: [{ type: "video", source: "b.mp4" }] }] });
+  assert.equal(buildComposeGraph(np).hasAudio, false);
+});
+
+test("複数ソースを実際に合成できる", async () => {
+  const result = await renderProject({
+    project: {
+      width: 640,
+      height: 360,
+      fadeIn: 0.3,
+      fadeOut: 0.3,
+      layers: [
+        ...twoClips.layers,
+        {
+          name: "ワイプ",
+          clips: [
+            { type: "video", source: "b.mp4", start: 1, duration: 2, x: 400, y: 20, width: 200, height: 120, opacity: 0.8 },
+          ],
+        },
+        { name: "テロップ", clips: [{ type: "text", text: "合成テスト 100%", start: 0.5, end: 4 }] },
+      ],
+    },
+    output: "composed.mp4",
+    preset: "ultrafast",
+  });
+
+  assert.equal(result.output, "composed.mp4");
+  assert.equal(result.resolution, "640x360");
+  assert.ok(Math.abs(result.duration - 5) < 0.3, `長さがおかしい: ${result.duration}`);
+  assert.deepEqual(result.sources, ["a.mp4", "b.mp4"]);
+
+  const info = await probe(path.join(workspace, "composed.mp4"));
+  assert.equal(info.hasAudio, true);
+});
+
+test("書き出さずに合成結果の1コマを取れる", async () => {
+  const { jpeg, time } = await renderProjectFrame({ project: twoClips, time: 3.5, width: 320 });
+  assert.equal(time, 3.5);
+  assert.equal(jpeg.subarray(0, 2).toString("hex"), "ffd8");
+});
+
+test("素材への上書きは拒否する", async () => {
+  await assert.rejects(
+    () => renderProject({ project: twoClips, output: "a.mp4", overwrite: true }),
+    /素材と同じファイル/
+  );
+});

@@ -6,9 +6,11 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
+import { renderProject } from "./compose.js";
 import { renderEdit } from "./edit.js";
 import { probe } from "./ffmpeg.js";
 import { buildTimeline, previewFrames } from "./preview.js";
+import { FIT_MODES } from "./project.js";
 import { listFontFiles, resolveFont } from "./fonts.js";
 import { POSITION_NAMES } from "./filters.js";
 import { WORKSPACE, resolveInput, resolveInWorkspace, toRelative } from "./workspace.js";
@@ -202,6 +204,73 @@ tool(
     },
   },
   (args) => renderWithPreview(args)
+);
+
+const videoClipSchema = z.object({
+  type: z.literal("video"),
+  source: z.string().describe("素材の動画ファイル（ワークスペース内の相対パス）"),
+  start: z.number().min(0).optional().describe("完成品の中でこのクリップが始まる時刻（秒）。既定 0"),
+  in: z.number().min(0).optional().describe("素材のどこから使うか（秒）。既定 0"),
+  duration: z.number().positive().optional().describe("使う長さ（秒）。既定は素材の残り全部"),
+  x: z.number().optional().describe("配置する枠の左上 X。既定 0"),
+  y: z.number().optional().describe("配置する枠の左上 Y。既定 0"),
+  width: z.number().positive().optional().describe("枠の幅。既定は出力の幅いっぱい"),
+  height: z.number().positive().optional().describe("枠の高さ。既定は出力の高さいっぱい"),
+  fit: z
+    .enum(FIT_MODES)
+    .optional()
+    .describe("枠への収め方。contain=全体を収める（既定）/ cover=枠を埋めて切り取る / stretch=引き伸ばす"),
+  opacity: z.number().min(0).max(1).optional().describe("不透明度 0〜1。既定 1"),
+  fadeIn: z.number().min(0).optional().describe("このクリップが透明から現れる秒数。既定 0"),
+  fadeOut: z.number().min(0).optional().describe("このクリップが透明に消える秒数。既定 0"),
+  volume: z.number().min(0).optional().describe("音量の倍率。既定 1"),
+  mute: z.boolean().optional().describe("このクリップの音を使わない。既定 false"),
+});
+
+const textClipSchema = textSchema.extend({ type: z.literal("text") });
+
+const projectSchema = z.object({
+  width: z.number().int().positive().optional().describe("出力の幅。既定は最初の素材に合わせる"),
+  height: z.number().int().positive().optional().describe("出力の高さ。既定は最初の素材に合わせる"),
+  fps: z.number().positive().optional().describe("出力の fps。既定は最初の素材に合わせる"),
+  background: z.string().optional().describe("下地の色。既定 black"),
+  duration: z.number().positive().optional().describe("全体の長さ（秒）。既定は一番遅く終わるクリップに合わせる"),
+  fadeIn: z.number().min(0).optional().describe("完成品全体のフェードイン秒数。既定 0"),
+  fadeOut: z.number().min(0).optional().describe("完成品全体のフェードアウト秒数。既定 0"),
+  fadeColor: z.string().optional().describe("全体フェードの色。既定 black"),
+  layers: z
+    .array(
+      z.object({
+        name: z.string().optional().describe("レイヤー名（表示用）"),
+        clips: z.array(z.union([videoClipSchema, textClipSchema])).describe("このレイヤーに置くクリップ"),
+      })
+    )
+    .min(1)
+    .describe("下から順に重なるレイヤー。配列の先頭が一番下"),
+});
+
+tool(
+  "render_project",
+  {
+    title: "複数ソースを合成して書き出す",
+    description:
+      "複数の動画とテキストをレイヤーに重ねて1本に合成する。動画を時間軸に並べればカット繋ぎ、小さい枠で上のレイヤーに置けばワイプ（PiP）になる。1つの素材にテキストを載せるだけなら edit_video の方が速い。",
+    inputSchema: {
+      project: projectSchema.describe("合成の設計図"),
+      output: z.string().describe("出力動画（ワークスペース内の相対パス）"),
+      ...encodeSchema,
+    },
+  },
+  async ({ preview = true, ...args }) => {
+    const result = await renderProject(args);
+    if (!preview) return result;
+    const sheet = await buildTimeline({ input: result.output, count: 8, columns: 4, thumbWidth: 220 });
+    return {
+      ...result,
+      preview: { grid: sheet.grid, times: sheet.times, note: "上の画像は合成結果を等間隔に抜き出したもの" },
+      images: [sheet.base64],
+    };
+  }
 );
 
 tool(

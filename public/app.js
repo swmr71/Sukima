@@ -156,12 +156,57 @@ function select(layer, clip) {
   state.selected = layer && clip ? { layer, clip } : null;
 }
 
-function removeSelected() {
+function removeSelected({ ripple = false } = {}) {
   if (!state.selected) return;
   const { layer, clip } = state.selected;
+  const gap = clipEnd(clip) - clip.start;
+  const from = clip.start;
   layer.clips.splice(layer.clips.indexOf(clip), 1);
+
+  // 「詰める」なら、同じレイヤーで後ろにいたクリップを削除ぶんだけ前へ寄せる
+  if (ripple) {
+    for (const other of layer.clips) {
+      if (other.start >= from) {
+        other.start = round(Math.max(0, other.start - gap));
+        if (other.type === "text") other.end = round(Math.max(other.start + 0.1, other.end - gap));
+      }
+    }
+  }
   state.selected = null;
   render();
+}
+
+/**
+ * 選択中のクリップを再生ヘッドの位置で2つに割る。
+ * 動画は「同じ素材を in 違いで2つ置く」だけなので、合成の仕組みはそのまま使える。
+ */
+function splitSelected() {
+  if (!state.selected) return false;
+  const { layer, clip } = state.selected;
+  const t = state.playhead;
+  // 端すぎる位置では割らない（長さ 0 のクリップができてしまう）
+  if (t <= clip.start + 0.05 || t >= clipEnd(clip) - 0.05) return false;
+
+  const right = { ...clip };
+  if (clip.type === "video") {
+    const leftDuration = round(t - clip.start);
+    right.in = round(clip.in + leftDuration);
+    right.duration = round(clip.duration - leftDuration);
+    clip.duration = leftDuration;
+  } else {
+    right.end = clip.end;
+    clip.end = round(t);
+  }
+  right.start = round(t);
+
+  // フェードは分割点で二重にかからないよう、前半は出だし・後半は終わりだけ残す
+  right.fadeIn = 0;
+  clip.fadeOut = 0;
+
+  layer.clips.splice(layer.clips.indexOf(clip) + 1, 0, right);
+  select(layer, right);
+  render();
+  return true;
 }
 
 // ---- タイムライン描画 ----
@@ -379,6 +424,30 @@ function startDrag(ev, layer, clip, duration) {
   window.addEventListener("pointerup", onUp);
 }
 
+/**
+ * 目盛りをスクラブ領域にする。
+ * レーンはクリップで埋まってしまうことがあるので、頭出しはここからいつでもできるようにする。
+ */
+function bindRulerScrub() {
+  const ruler = $("ruler");
+  const seekAt = (clientX) => {
+    const rect = ruler.getBoundingClientRect();
+    seekTo(xToTime(clientX - rect.left, rect.width, projectDuration()));
+  };
+
+  ruler.addEventListener("pointerdown", (ev) => {
+    ev.preventDefault();
+    seekAt(ev.clientX);
+    const onMove = (e) => seekAt(e.clientX);
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  });
+}
+
 function seekTo(t) {
   state.playhead = round(Math.max(0, Math.min(t, Math.max(0, projectDuration() - 0.05))));
   updatePlayhead();
@@ -502,13 +571,24 @@ function renderInspector() {
     );
   }
 
-  const remove = el("button", { className: "danger", type: "button", textContent: "このクリップを削除" });
+  const split = el("button", { type: "button", textContent: "✂ 再生ヘッドで分割" });
+  split.addEventListener("click", () => {
+    if (!splitSelected()) $("preview-status").textContent = "再生ヘッドをクリップの内側に置いてください";
+  });
+
+  const remove = el("button", { className: "danger", type: "button", textContent: "削除" });
   remove.addEventListener("click", () => {
     removeSelected();
     schedulePreview();
   });
 
-  box.append(grid, el("div", { className: "row" }, [remove]));
+  const rippleRemove = el("button", { className: "danger", type: "button", textContent: "削除して詰める" });
+  rippleRemove.addEventListener("click", () => {
+    removeSelected({ ripple: true });
+    schedulePreview();
+  });
+
+  box.append(grid, el("div", { className: "row" }, [split]), el("div", { className: "row" }, [remove, rippleRemove]));
 }
 
 /** ドラッグ中は作り直さず値だけ差し替える（入力欄のフォーカスを保つため）。 */
@@ -657,8 +737,12 @@ function bindShortcuts() {
     if (typing) return;
     if (ev.key === "Delete" || ev.key === "Backspace") {
       ev.preventDefault();
-      removeSelected();
+      removeSelected({ ripple: ev.shiftKey });
       schedulePreview();
+    }
+    if (ev.key === "s" || ev.key === "S") {
+      ev.preventDefault();
+      splitSelected();
     }
     if (ev.key === "ArrowRight") seekTo(state.playhead + (ev.shiftKey ? 1 : 0.1));
     if (ev.key === "ArrowLeft") seekTo(state.playhead - (ev.shiftKey ? 1 : 0.1));
@@ -669,6 +753,7 @@ async function main() {
   await loadSources();
   bindOutputInputs();
   bindShortcuts();
+  bindRulerScrub();
 
   $("add-video").addEventListener("click", async () => {
     const source = $("source-select").value;
@@ -694,6 +779,14 @@ async function main() {
     state.project.layers.push(added);
     state.activeLayer = added;
     render();
+  });
+
+  $("split").addEventListener("click", () => {
+    if (!state.selected) {
+      $("preview-status").textContent = "先に分割したいクリップを選んでください";
+      return;
+    }
+    if (!splitSelected()) $("preview-status").textContent = "再生ヘッドをクリップの内側に置いてください";
   });
 
   $("copy-json").addEventListener("click", async () => {

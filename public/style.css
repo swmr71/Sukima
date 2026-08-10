@@ -31,6 +31,11 @@ header {
   border-bottom: 1px solid var(--line);
 }
 
+/* 「＋ 動画」などが1文字ずつ折り返さないように */
+header button {
+  white-space: nowrap;
+}
+
 h1 {
   margin: 0;
   font-size: 16px;
@@ -296,8 +301,11 @@ main {
 
 .ruler {
   position: relative;
-  height: 18px;
+  height: 22px;
   margin-top: 2px;
+  /* ここをドラッグして頭出しする */
+  cursor: ew-resize;
+  user-select: none;
   /* トラックのラベル列ぶんだけ右にずらして、レーンと目盛りを揃える */
   margin-left: 164px;
   color: var(--muted);

@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import { renderEdit } from "./edit.js";
 import { probe } from "./ffmpeg.js";
+import { buildTimeline, previewFrames } from "./preview.js";
 import { listFontFiles, resolveFont } from "./fonts.js";
 import { POSITION_NAMES } from "./filters.js";
 import { WORKSPACE, resolveInput, resolveInWorkspace, toRelative } from "./workspace.js";
@@ -37,6 +38,10 @@ const textSchema = z.object({
 });
 
 const encodeSchema = {
+  preview: z
+    .boolean()
+    .optional()
+    .describe("出力結果のタイムライン画像を返して目視確認できるようにする。既定 true"),
   crf: z.number().int().min(0).max(51).optional().describe("画質 0〜51（小さいほど高画質・大容量）。既定 20"),
   preset: z
     .enum(["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"])
@@ -47,7 +52,19 @@ const encodeSchema = {
 
 const server = new McpServer({ name: "sukima", version: "0.1.0" });
 
-const ok = (data) => ({ content: [{ type: "text", text: JSON.stringify(data, null, 2) }] });
+const image = (base64) => ({ type: "image", data: base64, mimeType: "image/jpeg" });
+
+/**
+ * ハンドラは普通のオブジェクトを返す。画像を見せたいときは
+ * { images: [base64...], ...そのほか } の形にすると画像ブロックとして添付する。
+ */
+function ok(result) {
+  const { images = [], ...data } = result ?? {};
+  return {
+    content: [{ type: "text", text: JSON.stringify(data, null, 2) }, ...images.map(image)],
+  };
+}
+
 const fail = (err) => ({ isError: true, content: [{ type: "text", text: `エラー: ${err.message}` }] });
 
 const tool = (name, config, handler) =>
@@ -58,6 +75,19 @@ const tool = (name, config, handler) =>
       return fail(err);
     }
   });
+
+/** 編集結果をそのまま目視確認できるよう、出力のタイムラインを添えて返す。 */
+async function renderWithPreview({ preview = true, ...args }) {
+  const result = await renderEdit(args);
+  if (!preview) return result;
+
+  const sheet = await buildTimeline({ input: result.output, count: 6, columns: 3, thumbWidth: 220 });
+  return {
+    ...result,
+    preview: { grid: sheet.grid, times: sheet.times, note: "上の画像は出力結果を等間隔に抜き出したもの" },
+    images: [sheet.base64],
+  };
+}
 
 tool(
   "list_media",
@@ -129,7 +159,7 @@ tool(
       ...encodeSchema,
     },
   },
-  (args) => renderEdit(args)
+  (args) => renderWithPreview(args)
 );
 
 tool(
@@ -150,7 +180,7 @@ tool(
   },
   (args) => {
     if (!args.fadeIn && !args.fadeOut) throw new Error("fadeIn か fadeOut のどちらかを指定してください");
-    return renderEdit(args);
+    return renderWithPreview(args);
   }
 );
 
@@ -171,7 +201,50 @@ tool(
       ...encodeSchema,
     },
   },
-  (args) => renderEdit(args)
+  (args) => renderWithPreview(args)
+);
+
+tool(
+  "preview_timeline",
+  {
+    title: "簡易タイムライン",
+    description:
+      "動画全体を等間隔に抜き出した1枚のコンタクトシート（簡易タイムライン）を画像で返す。どの時間に何が写っているかを掴んでから、テキストの表示区間やフェード秒数を決めるために使う。",
+    inputSchema: {
+      input: z.string().describe("入力動画（ワークスペース内の相対パス）"),
+      count: z.number().int().min(2).max(24).optional().describe("抜き出すコマ数。既定 8"),
+      columns: z.number().int().min(1).max(8).optional().describe("横に並べる数。既定 4"),
+      thumbWidth: z.number().int().min(80).max(640).optional().describe("1コマの幅 px。既定 240"),
+      save: z.string().optional().describe("画像をワークスペースに保存する場合のパス（例 timeline.jpg）"),
+    },
+  },
+  async (args) => {
+    const { base64, ...rest } = await buildTimeline(args);
+    return { ...rest, images: [base64] };
+  }
+);
+
+tool(
+  "preview_frame",
+  {
+    title: "フレームを見る",
+    description:
+      "指定した時刻のフレームを画像で返す。テキストの位置や色、フェードの効き具合を実際に目で確認して、必要なら数値を直すために使う。",
+    inputSchema: {
+      input: z.string().describe("入力動画（ワークスペース内の相対パス）"),
+      times: z.array(z.number().min(0)).min(1).max(6).optional().describe("見たい時刻（秒）のリスト。既定は真ん中1枚"),
+      width: z.number().int().min(160).max(1280).optional().describe("画像の幅 px。既定 480"),
+      save: z.string().optional().describe("画像をワークスペースに保存する場合のパス（例 check.jpg）"),
+    },
+  },
+  async (args) => {
+    const { frames, ...rest } = await previewFrames(args);
+    return {
+      ...rest,
+      frames: frames.map((f) => ({ time: f.time })),
+      images: frames.map((f) => f.base64),
+    };
+  }
 );
 
 const transport = new StdioServerTransport();

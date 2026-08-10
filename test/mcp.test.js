@@ -42,7 +42,16 @@ after(async () => {
 
 test("ツールが一通り公開されている", async () => {
   const names = (await client.listTools()).tools.map((t) => t.name).sort();
-  assert.deepEqual(names, ["add_fade", "add_text", "edit_video", "list_fonts", "list_media", "probe_media"]);
+  assert.deepEqual(names, [
+    "add_fade",
+    "add_text",
+    "edit_video",
+    "list_fonts",
+    "list_media",
+    "preview_frame",
+    "preview_timeline",
+    "probe_media",
+  ]);
 });
 
 test("list_media がワークスペースの動画を返す", async () => {
@@ -66,6 +75,39 @@ test("edit_video でテキストとフェードが焼き込める", async () => 
   const result = parse(res);
   assert.equal(result.output, "edited.mp4");
   assert.ok(fs.existsSync(path.join(workspace, "edited.mp4")));
+
+  // 出力を目で確かめられるよう、結果には画像が添えられている
+  const img = res.content.find((c) => c.type === "image");
+  assert.ok(img, "プレビュー画像が添付されていない");
+  assert.equal(img.mimeType, "image/jpeg");
+});
+
+test("preview_timeline が画像ブロックを返す", async () => {
+  const res = await client.callTool({
+    name: "preview_timeline",
+    arguments: { input: "demo.mp4", count: 4, columns: 2, thumbWidth: 120 },
+  });
+  assert.notEqual(res.isError, true, res.content[0].text);
+  assert.equal(parse(res).grid, "2x2");
+  assert.equal(res.content.filter((c) => c.type === "image").length, 1);
+});
+
+test("preview_frame は指定した枚数だけ画像を返す", async () => {
+  const res = await client.callTool({
+    name: "preview_frame",
+    arguments: { input: "demo.mp4", times: [0.5, 2], width: 160 },
+  });
+  assert.notEqual(res.isError, true, res.content[0].text);
+  assert.equal(res.content.filter((c) => c.type === "image").length, 2);
+});
+
+test("preview: false ならプレビュー画像を付けない", async () => {
+  const res = await client.callTool({
+    name: "add_fade",
+    arguments: { input: "demo.mp4", output: "nopreview.mp4", fadeIn: 0.3, preset: "ultrafast", preview: false },
+  });
+  assert.notEqual(res.isError, true, res.content[0].text);
+  assert.equal(res.content.filter((c) => c.type === "image").length, 0);
 });
 
 test("ワークスペース外へのアクセスはエラーとして返る", async () => {

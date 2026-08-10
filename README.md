@@ -24,11 +24,22 @@ npm install
 
 ## Web UI で使う
 
+PowerShell:
+
 ```bash
-SUKIMA_WORKSPACE=C:/path/to/videos npm run ui
+$env:SUKIMA_WORKSPACE = "C:\path\to\videos"; npm run ui
+```
+
+bash / zsh:
+
+```bash
+SUKIMA_WORKSPACE=/path/to/videos npm run ui
 ```
 
 `http://127.0.0.1:5173` を開くと編集画面が出ます。
+
+`SUKIMA_WORKSPACE` を省くと**カレントディレクトリ**がワークスペースになります。
+リポジトリ直下で起動するとソースコードの隣に動画が出力されるので、動画用のフォルダを指定するのがおすすめです。
 
 - **レイヤー式タイムライン** — レイヤーごとに横一列のトラックが並びます。
   素材を選んで「＋ 動画」で置き、ドラッグで移動、左右の端をドラッグでトリム。

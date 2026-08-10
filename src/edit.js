@@ -53,6 +53,66 @@ function normalizeTexts(texts, duration, tmpDir) {
   });
 }
 
+/** 動画の長さに対してテキストの区間とフェード秒数が矛盾していないか確かめる。 */
+function validateSpans({ normalized, fadeIn, fadeOut, duration }) {
+  if (fadeIn + fadeOut > duration && duration > 0) {
+    throw new Error(`fadeIn + fadeOut (${fadeIn + fadeOut}s) が動画の長さ ${duration}s を超えています`);
+  }
+  for (const t of normalized) {
+    if (t.end > duration + 0.01) {
+      throw new Error(`テキスト「${t.text}」の end (${t.end}s) が動画の長さ ${duration}s を超えています`);
+    }
+  }
+}
+
+/**
+ * 編集内容を1フレームだけ焼いて JPEG で返す。書き出さずに仕上がりを確かめるためのもの。
+ * 本番の書き出しと同じフィルタを使うので、見た目は最終結果と一致する。
+ */
+export async function renderPreviewFrame({
+  input,
+  time = 0,
+  texts = [],
+  fadeIn = 0,
+  fadeOut = 0,
+  fadeColor = "black",
+  width = 640,
+}) {
+  const inAbs = resolveInput(input);
+  const info = await probe(inAbs);
+  if (!info.hasVideo) throw new Error(`映像トラックがありません: ${input}`);
+  const duration = info.duration ?? 0;
+  const at = Math.min(Math.max(0, time), Math.max(0, duration - 0.05));
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sukima-frame-"));
+  try {
+    const normalized = normalizeTexts(texts, duration, tmpDir);
+    validateSpans({ normalized, fadeIn, fadeOut, duration });
+
+    // フィルタの時刻式は動画先頭を 0 とするので、seek 後も t が合うよう setpts で time を復元する
+    const filters = [
+      `setpts=PTS+${Number(at.toFixed(3))}/TB`,
+      ...buildVideoFilters({ texts: normalized, fadeIn, fadeOut, fadeColor, duration }),
+      `scale=${width}:-2`,
+    ];
+
+    const outPath = path.join(tmpDir, "frame.jpg");
+    await ffmpeg([
+      "-hide_banner", "-nostdin", "-y",
+      "-ss", String(at),
+      "-i", inAbs,
+      "-frames:v", "1",
+      "-vf", filters.join(","),
+      "-q:v", "4",
+      outPath,
+    ]);
+
+    return { time: Number(at.toFixed(3)), duration, jpeg: fs.readFileSync(outPath) };
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
 /**
  * テキストとフェードを1パスで焼き込む。Sukima の中核。
  */
@@ -76,20 +136,10 @@ export async function renderEdit({
   if (!info.hasVideo) throw new Error(`映像トラックがありません: ${input}`);
   const duration = info.duration ?? 0;
 
-  if (fadeIn + fadeOut > duration && duration > 0) {
-    throw new Error(
-      `fadeIn + fadeOut (${fadeIn + fadeOut}s) が動画の長さ ${duration}s を超えています`
-    );
-  }
-
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sukima-"));
   try {
     const normalized = normalizeTexts(texts, duration, tmpDir);
-    for (const t of normalized) {
-      if (t.end > duration + 0.01) {
-        throw new Error(`テキスト「${t.text}」の end (${t.end}s) が動画の長さ ${duration}s を超えています`);
-      }
-    }
+    validateSpans({ normalized, fadeIn, fadeOut, duration });
 
     const vf = buildVideoFilters({ texts: normalized, fadeIn, fadeOut, fadeColor, duration });
     const af = info.hasAudio && audioFade ? buildAudioFilters({ fadeIn, fadeOut, duration }) : [];

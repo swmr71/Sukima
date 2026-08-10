@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sukima — 簡易動画エディタ</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Sukima</h1>
+      <select id="file-select" aria-label="編集する動画">
+        <option value="">動画を選ぶ…</option>
+      </select>
+      <span id="media-info" class="muted"></span>
+      <span class="spacer"></span>
+      <span id="workspace" class="muted"></span>
+    </header>
+
+    <main>
+      <section class="stage">
+        <div class="viewer" id="viewer">
+          <video id="video" controls preload="metadata"></video>
+          <img id="preview" alt="焼き込みプレビュー" hidden />
+          <div id="viewer-empty" class="empty">左上のセレクトから動画を選んでください</div>
+          <div id="preview-badge" class="badge" hidden>焼き込みプレビュー</div>
+        </div>
+
+        <div class="viewer-bar">
+          <label class="toggle">
+            <input type="checkbox" id="preview-toggle" />
+            <span>仕上がりプレビュー</span>
+          </label>
+          <button id="preview-refresh" class="ghost" type="button">この位置を更新</button>
+          <span id="preview-status" class="muted"></span>
+        </div>
+
+        <div class="timeline-wrap">
+          <div class="timeline-head">
+            <span>タイムライン</span>
+            <span id="playhead-label" class="muted mono">0:00.0</span>
+            <span class="spacer"></span>
+            <button id="add-text" class="ghost" type="button">＋ テキスト</button>
+          </div>
+          <div id="timeline" class="timeline">
+            <div id="thumbs" class="thumbs"></div>
+            <div id="fade-in-region" class="fade-region fade-in" hidden></div>
+            <div id="fade-out-region" class="fade-region fade-out" hidden></div>
+            <div id="clips" class="clips"></div>
+            <div id="playhead" class="playhead"></div>
+          </div>
+          <div id="ruler" class="ruler"></div>
+        </div>
+      </section>
+
+      <aside class="panel">
+        <details open>
+          <summary>全体のフェード</summary>
+          <div class="grid2">
+            <label>フェードイン<input type="number" id="fade-in" min="0" step="0.1" value="0" /></label>
+            <label>フェードアウト<input type="number" id="fade-out" min="0" step="0.1" value="0" /></label>
+            <label>色<input type="text" id="fade-color" value="black" /></label>
+            <label class="check"><input type="checkbox" id="audio-fade" checked />音声も一緒に</label>
+          </div>
+        </details>
+
+        <details open>
+          <summary>テキスト<span id="clip-count" class="muted"></span></summary>
+          <div id="inspector" class="inspector">
+            <p class="muted">タイムラインのテキストを選ぶか、「＋ テキスト」で追加してください。</p>
+          </div>
+        </details>
+
+        <details open>
+          <summary>書き出し</summary>
+          <div class="grid1">
+            <label>出力ファイル名<input type="text" id="output" value="edited.mp4" /></label>
+            <div class="grid2">
+              <label>画質 crf<input type="number" id="crf" min="0" max="51" value="20" /></label>
+              <label
+                >速度 preset
+                <select id="preset">
+                  <option>ultrafast</option>
+                  <option>veryfast</option>
+                  <option>fast</option>
+                  <option selected>medium</option>
+                  <option>slow</option>
+                </select>
+              </label>
+            </div>
+            <label class="check"><input type="checkbox" id="overwrite" />既存ファイルを上書きする</label>
+            <button id="render" class="primary" type="button">書き出す</button>
+            <div id="render-status" class="status"></div>
+          </div>
+        </details>
+      </aside>
+    </main>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

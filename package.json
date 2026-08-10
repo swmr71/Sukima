@@ -4,11 +4,13 @@
   "description": "AI（Claude等）での操作を前提とした簡易動画編集ソフト（MCPサーバー + FFmpeg）",
   "type": "module",
   "bin": {
-    "sukima": "src/index.js"
+    "sukima": "src/index.js",
+    "sukima-ui": "src/server.js"
   },
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
+    "ui": "node src/server.js",
     "test": "node --test \"test/*.test.js\""
   },
   "engines": {

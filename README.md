@@ -3,6 +3,7 @@
 AI（Claude等）での操作を前提とした簡易編集ソフトだよ
 
 MCPサーバーとして動き、AIが自然言語の指示から FFmpeg を叩いて動画を編集します。
+人間が自分で触るためのローカル Web UI も付いています。
 機能は **テキストの焼き込み** と **フェードイン/アウト** の2つに絞っています。
 
 ## 必要なもの
@@ -19,6 +20,24 @@ ffmpeg -version
 ```bash
 npm install
 ```
+
+## Web UI で使う
+
+```bash
+SUKIMA_WORKSPACE=C:/path/to/videos npm run ui
+```
+
+`http://127.0.0.1:5173` を開くと編集画面が出ます。
+
+- **タイムライン** — 動画のサムネイルの上にテキストがブロックで並びます。
+  ドラッグで移動、左右の端をドラッグで長さの変更。クリックで頭出し。
+- **仕上がりプレビュー** — チェックを入れると、いま再生位置にいる1コマを
+  **実際に焼き込んだ状態**で表示します。書き出しと同じフィルタを通すので見た目は最終結果と一致します。
+  設定をいじると自動で描き直します。
+- **書き出し** — ファイル名・画質・上書き可否を決めて実行。完了した動画はそのまま選択肢に追加されるので、続けて編集できます。
+
+編集の実体は MCP と同じ `edit.js` なので、AI に大枠を作らせてから UI で微調整する、といった行き来ができます。
+待ち受けは既定で `127.0.0.1` のみです（`SUKIMA_HOST` / `SUKIMA_PORT` で変更可）。
 
 ## MCPサーバーとして登録する
 
@@ -118,6 +137,8 @@ claude mcp add sukima -e SUKIMA_WORKSPACE=C:/path/to/videos -- node C:/path/to/S
 | `SUKIMA_FFMPEG` | `ffmpeg` | ffmpeg のパス |
 | `SUKIMA_FFPROBE` | `ffprobe` | ffprobe のパス |
 | `SUKIMA_FONT_DIR` | - | フォント検索先を追加する |
+| `SUKIMA_HOST` | `127.0.0.1` | Web UI の待ち受けアドレス |
+| `SUKIMA_PORT` | `5173` | Web UI のポート |
 
 ## 安全のための制約
 
@@ -141,14 +162,15 @@ MCPサーバーを stdio で起動する疎通テストが走ります。
 ```
 src/
   index.js      MCPサーバー（ツール定義）
+  server.js     Web UI のサーバー（同じ編集ロジックを HTTP に載せただけ）
   edit.js       編集の実行（入力検証 → FFmpeg 呼び出し）
   preview.js    タイムライン／フレームの切り出し（AIに見せる画像）
   filters.js    フィルタグラフ組み立て（純粋関数）
   ffmpeg.js     ffmpeg / ffprobe の起動
   fonts.js      フォント探索
   workspace.js  パスの解決とワークスペース制限
+public/         Web UI（依存ライブラリなしの素の HTML/CSS/JS）
 ```
 
-## ライセンス
-
-MIT
+MCP と Web UI は入口が違うだけで、編集の実体は `edit.js` ひとつです。
+どちらから操作しても同じ結果になります。

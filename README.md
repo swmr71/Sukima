@@ -61,13 +61,22 @@ SUKIMA_WORKSPACE=/path/to/videos npm run ui
 
 ## MCPサーバーとして登録する
 
-Claude Code の場合:
+stdio で喋る普通の MCP サーバーなので、MCP に対応したクライアントなら何からでも使えます。
+
+### Claude Code
+
+ターミナルで `claude mcp add` を実行するのが早いです（`claude` は Claude Code の CLI コマンド）。
 
 ```bash
 claude mcp add sukima -e SUKIMA_WORKSPACE=C:/path/to/videos -- node C:/path/to/Sukima/src/index.js
 ```
 
-設定ファイル（`.mcp.json` など）に直接書く場合:
+プロジェクトごとに設定を配りたいなら、リポジトリ直下の `.mcp.json` に書く方法もあります。
+
+### そのほかのクライアント
+
+同じ内容を各クライアントの設定ファイルに書きます（Claude Desktop なら
+`%APPDATA%\Claude\claude_desktop_config.json`）。
 
 ```json
 {
@@ -81,9 +90,15 @@ claude mcp add sukima -e SUKIMA_WORKSPACE=C:/path/to/videos -- node C:/path/to/S
 }
 ```
 
-登録したら、あとは普通に話しかけるだけです。
+### 使い方
+
+登録できたら、あとはチャットで普通に頼むだけです。
+ツール名を指定する必要はなく、Claude が必要なものを選んで呼びます。
 
 > sample.mp4 の真ん中に「はじめまして」を0〜3秒で出して、最初と最後に1秒ずつフェードをかけて edited.mp4 に書き出して
+
+`SUKIMA_WORKSPACE` に指定したフォルダの外は読み書きできないので、
+動画を置いてあるフォルダを指定してください。
 
 ## ツール一覧
 

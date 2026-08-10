@@ -1,0 +1,100 @@
+/** 作業フォルダの切り替えと、その境界。 */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, test } from "node:test";
+
+const base = fs.mkdtempSync(path.join(os.tmpdir(), "sukima-ws-test-"));
+const allowed = path.join(base, "許可");
+const inner = path.join(allowed, "中");
+const outside = path.join(base, "外");
+for (const dir of [allowed, inner, outside]) fs.mkdirSync(dir, { recursive: true });
+
+process.env.SUKIMA_WORKSPACE = allowed;
+process.env.SUKIMA_STATE_DIR = path.join(base, "state"); // 許可リストの保存先もテスト用に隔離する
+const ws = await import("../src/workspace.js");
+
+after(() => fs.rmSync(base, { recursive: true, force: true }));
+
+test("既定は SUKIMA_WORKSPACE の先頭", () => {
+  assert.equal(ws.getWorkspace(), allowed);
+  assert.deepEqual(ws.listRoots(), [allowed]);
+});
+
+test("許可フォルダの中には移れる", () => {
+  assert.equal(ws.setWorkspace(inner), inner);
+  assert.equal(ws.getWorkspace(), inner);
+  ws.setWorkspace(allowed);
+});
+
+test("AI からは許可フォルダの外へ移れない", () => {
+  assert.throws(() => ws.setWorkspace(outside), /許可されていません/);
+  assert.equal(ws.getWorkspace(), allowed);
+});
+
+test("人が UI で選んだフォルダは許可に加わる", () => {
+  assert.equal(ws.setWorkspace(outside, { trusted: true }), outside);
+  assert.ok(ws.listRoots().includes(outside));
+  // 一度開放されたので、以後は AI からも切り替えられる
+  ws.setWorkspace(allowed);
+  assert.equal(ws.setWorkspace(outside), outside);
+  ws.setWorkspace(allowed);
+});
+
+test("無いフォルダは弾く", () => {
+  assert.throws(() => ws.setWorkspace(path.join(base, "無い"), { trusted: true }), /見つかりません/);
+  assert.throws(() => ws.setWorkspace(""), /空です/);
+});
+
+test("切り替えると相対パスの基準も移る", () => {
+  fs.writeFileSync(path.join(inner, "a.mp4"), "x");
+  ws.setWorkspace(inner);
+  assert.equal(ws.toRelative(path.join(inner, "a.mp4")), "a.mp4");
+  assert.equal(ws.resolveInput("a.mp4"), path.join(inner, "a.mp4"));
+
+  ws.setWorkspace(allowed);
+  assert.equal(ws.toRelative(path.join(inner, "a.mp4")), "中/a.mp4");
+  assert.throws(() => ws.resolveInput("a.mp4"), /見つかりません/);
+});
+
+test("ワークスペースの外は相変わらず触れない", () => {
+  ws.setWorkspace(inner);
+  assert.throws(() => ws.resolveInput("../a.mp4"), /ワークスペースの外/);
+  ws.setWorkspace(allowed);
+});
+
+test("人が選んだフォルダは別プロセスにも伝わる", async () => {
+  // UI プロセスが許可した想定（このプロセスの trusted 切り替えで記録済み）
+  const { execFileSync } = await import("node:child_process");
+  const script = `
+    const ws = await import(${JSON.stringify(new URL("../src/workspace.js", import.meta.url).href)});
+    // MCP サーバー側は allowed しか渡されていないが、人が選んだ outside にも移れる
+    console.log(ws.setWorkspace(process.argv[1]));
+  `;
+  const out = execFileSync(process.execPath, ["--input-type=module", "-e", script, outside], {
+    env: { ...process.env, SUKIMA_WORKSPACE: allowed },
+    encoding: "utf8",
+  });
+  assert.equal(out.trim(), outside);
+});
+
+test("SUKIMA_WORKSPACE は ; 区切りで複数指定できる", async () => {
+  // モジュールは1回しか読み込まれないので、別プロセスで確かめる
+  const { execFileSync } = await import("node:child_process");
+  const script = `
+    const ws = await import(${JSON.stringify(new URL("../src/workspace.js", import.meta.url).href)});
+    console.log(JSON.stringify(ws.listRoots()));
+  `;
+  const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+    env: { ...process.env, SUKIMA_WORKSPACE: `${allowed};${outside}` },
+    encoding: "utf8",
+  });
+  assert.deepEqual(JSON.parse(out), [allowed, outside]);
+});
+
+test("サブフォルダを一覧できる", () => {
+  const result = ws.listFolders(allowed);
+  assert.deepEqual(result.folders.map((f) => f.name), ["中"]);
+  assert.equal(result.parent, base);
+});

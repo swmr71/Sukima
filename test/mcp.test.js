@@ -46,6 +46,7 @@ test("ツールが一通り公開されている", async () => {
     "add_fade",
     "add_text",
     "edit_video",
+    "get_workspace",
     "list_fonts",
     "list_media",
     "list_projects",
@@ -55,6 +56,7 @@ test("ツールが一通り公開されている", async () => {
     "probe_media",
     "render_project",
     "save_project",
+    "set_workspace",
   ]);
 });
 
@@ -190,4 +192,27 @@ test("無い名前を指定したらエラーになる", async () => {
   });
   assert.equal(res.isError, true);
   assert.match(res.content[0].text, /見つかりません/);
+});
+
+test("作業フォルダを切り替えられる（許可された中だけ）", async () => {
+  const sub = path.join(workspace, "sub");
+  fs.mkdirSync(sub, { recursive: true });
+  fs.copyFileSync(path.join(workspace, "demo.mp4"), path.join(sub, "inner.mp4"));
+
+  const before = parse(await client.callTool({ name: "get_workspace", arguments: {} }));
+  assert.equal(before.workspace, fs.realpathSync(workspace));
+
+  const moved = await client.callTool({ name: "set_workspace", arguments: { path: "sub" } });
+  assert.notEqual(moved.isError, true, moved.content[0].text);
+
+  // 切り替え先の素材が見えるようになる
+  const media = parse(await client.callTool({ name: "list_media", arguments: {} }));
+  assert.deepEqual(media.files.map((f) => f.path), ["inner.mp4"]);
+
+  // 許可フォルダの外へは出られない
+  const denied = await client.callTool({ name: "set_workspace", arguments: { path: os.tmpdir() } });
+  assert.equal(denied.isError, true);
+  assert.match(denied.content[0].text, /許可されていません/);
+
+  await client.callTool({ name: "set_workspace", arguments: { path: ".." } });
 });

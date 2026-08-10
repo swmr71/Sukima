@@ -63,6 +63,87 @@ h1 {
   text-overflow: ellipsis;
   direction: rtl;
   text-align: right;
+  color: var(--muted);
+  font-size: 12px;
+  border-color: transparent;
+  background: transparent;
+}
+
+#workspace:hover {
+  color: var(--text);
+  border-color: var(--line);
+}
+
+/* ---- フォルダ選択 ---- */
+
+dialog {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 18px;
+  width: min(560px, 92vw);
+}
+
+dialog::backdrop {
+  background: rgba(0, 0, 0, 0.55);
+}
+
+dialog h2 {
+  margin: 0 0 12px;
+  font-size: 15px;
+}
+
+.folder-path {
+  display: flex;
+  gap: 8px;
+}
+
+.folder-roots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 10px;
+}
+
+.folder-roots button {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
+.folder-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.folder-list li button {
+  width: 100%;
+  text-align: left;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  padding: 7px 10px;
+}
+
+.folder-list li button:hover {
+  background: var(--panel-2);
+}
+
+.folder-list .up {
+  color: var(--muted);
+}
+
+dialog .row {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
 }
 
 #media-info {

@@ -14,7 +14,7 @@ import { FIT_MODES } from "./project.js";
 import { DEFAULT_PROJECT, listProjects, readProject, writeProject } from "./store.js";
 import { listFontFiles, resolveFont } from "./fonts.js";
 import { POSITION_NAMES } from "./filters.js";
-import { WORKSPACE, resolveInput, resolveInWorkspace, toRelative } from "./workspace.js";
+import { getWorkspace, listRoots, resolveInput, resolveInWorkspace, setWorkspace, toRelative } from "./workspace.js";
 
 const MEDIA_EXT = new Set([".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".mp3", ".wav", ".m4a", ".aac"]);
 
@@ -112,8 +112,36 @@ tool(
         const full = path.join(abs, e.name);
         return { path: toRelative(full), sizeBytes: fs.statSync(full).size };
       });
-    return { workspace: WORKSPACE, dir, count: files.length, files };
+    return { workspace: getWorkspace(), dir, count: files.length, files };
   }
+);
+
+tool(
+  "get_workspace",
+  {
+    title: "いまの作業フォルダ",
+    description:
+      "編集の対象になっているフォルダと、切り替え先に選べるフォルダを返す。指定された動画が見つからないときは、まずこれで場所を確認する。",
+    inputSchema: {},
+  },
+  () => ({
+    workspace: getWorkspace(),
+    allowedRoots: listRoots(),
+    note: "allowedRoots とその中のフォルダにだけ切り替えられます",
+  })
+);
+
+tool(
+  "set_workspace",
+  {
+    title: "作業フォルダを切り替える",
+    description:
+      "編集対象のフォルダを切り替える。切り替えられるのは、起動時に許可されたフォルダ（get_workspace の allowedRoots）とその中だけ。それ以外の場所を使いたい場合は、利用者に Web UI から選んでもらうか SUKIMA_WORKSPACE への追加を頼むこと。",
+    inputSchema: {
+      path: z.string().describe("切り替え先のフォルダ（絶対パス、または今のワークスペースからの相対パス）"),
+    },
+  },
+  ({ path: dir }) => ({ workspace: setWorkspace(dir), allowedRoots: listRoots() })
 );
 
 tool(
@@ -375,4 +403,4 @@ tool(
 
 const transport = new StdioServerTransport();
 await server.connect(transport);
-console.error(`sukima MCP server 起動。ワークスペース: ${WORKSPACE}`);
+console.error(`sukima MCP server 起動。ワークスペース: ${getWorkspace()}`);

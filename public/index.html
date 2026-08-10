@@ -18,8 +18,26 @@
       <button id="split" class="ghost" type="button" title="選択中のクリップを再生ヘッドで分割（S）">✂ 分割</button>
       <span class="spacer"></span>
       <span id="project-info" class="muted"></span>
-      <span id="workspace" class="muted"></span>
+      <button id="workspace" class="ghost" type="button" title="作業フォルダを変える"></button>
     </header>
+
+    <dialog id="folder-dialog">
+      <h2>作業フォルダを選ぶ</h2>
+      <div class="folder-path">
+        <input id="folder-input" type="text" aria-label="フォルダのパス" />
+        <button id="folder-go" class="ghost" type="button">移動</button>
+      </div>
+      <div class="folder-roots">
+        <span class="muted">よく使う:</span>
+        <span id="folder-roots"></span>
+      </div>
+      <ul id="folder-list" class="folder-list"></ul>
+      <p id="folder-error" class="status error"></p>
+      <div class="row">
+        <button id="folder-cancel" class="ghost" type="button">やめる</button>
+        <button id="folder-apply" class="primary" type="button">このフォルダにする</button>
+      </div>
+    </dialog>
 
     <main>
       <section class="stage">

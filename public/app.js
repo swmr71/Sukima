@@ -601,6 +601,85 @@ function renderInspectorValues() {
   }
 }
 
+// ---- 作業フォルダ ----
+//
+// ここで選んだフォルダは、サーバー側で「人が許可した場所」として扱われる。
+// AI（MCP）が自分で移れるのは、この許可済みフォルダとその中だけ。
+
+let browsing = null; // フォルダ選択ダイアログでいま見ている場所
+
+async function showFolders(dir) {
+  const error = $("folder-error");
+  try {
+    const data = await (await api(`/api/folders?path=${encodeURIComponent(dir)}`)).json();
+    browsing = data.path;
+    $("folder-input").value = data.path;
+    error.textContent = "";
+
+    const list = $("folder-list");
+    list.replaceChildren();
+    if (data.parent) {
+      const up = el("button", { type: "button", className: "up", textContent: "‥ 上のフォルダへ" });
+      up.addEventListener("click", () => showFolders(data.parent));
+      list.append(el("li", {}, [up]));
+    }
+    for (const folder of data.folders) {
+      const btn = el("button", { type: "button", textContent: `📁 ${folder.name}` });
+      btn.addEventListener("click", () => showFolders(folder.path));
+      list.append(el("li", {}, [btn]));
+    }
+    if (data.folders.length === 0 && !data.parent) {
+      list.append(el("li", {}, [el("span", { className: "muted", textContent: "サブフォルダはありません" })]));
+    }
+  } catch (err) {
+    error.textContent = err.message;
+  }
+}
+
+async function openFolderDialog() {
+  const { workspace, roots } = await (await api("/api/workspace")).json();
+
+  const rootsBox = $("folder-roots");
+  rootsBox.replaceChildren();
+  for (const root of roots) {
+    const btn = el("button", { type: "button", textContent: root });
+    btn.addEventListener("click", () => showFolders(root));
+    rootsBox.append(btn);
+  }
+
+  await showFolders(workspace);
+  $("folder-dialog").showModal();
+}
+
+async function applyFolder() {
+  const target = $("folder-input").value.trim() || browsing;
+  try {
+    const data = await (await postJson("/api/workspace", { path: target })).json();
+    $("folder-dialog").close();
+    $("workspace").textContent = data.workspace;
+    $("workspace").title = data.workspace;
+
+    // フォルダが変われば素材もプロジェクトも別物になるので、丸ごと読み直す
+    await loadSources();
+    await refreshProjectList();
+    if (!(await loadProject().catch(() => false))) {
+      state.project = { width: null, height: null, fps: null, background: "black", fadeIn: 0, fadeOut: 0, layers: [{ name: "レイヤー1", clips: [] }] };
+      state.selected = null;
+      state.activeLayer = null;
+      state.infoCache.clear();
+      lastSavedJson = null;
+      syncOutputInputs();
+      render();
+      $("preview").hidden = true;
+      $("viewer-empty").hidden = false;
+    }
+    // 保存表示はすぐ自動保存に上書きされるので、お知らせ欄の方に出す
+    $("preview-status").textContent = `作業フォルダを ${data.workspace} にしました`;
+  } catch (err) {
+    $("folder-error").textContent = err.message;
+  }
+}
+
 // ---- 保存と同期 ----
 //
 // プロジェクトはワークスペースの .sukima/ にファイルとして置かれる。
@@ -889,6 +968,14 @@ async function main() {
       return;
     }
     if (!splitSelected()) $("preview-status").textContent = "再生ヘッドをクリップの内側に置いてください";
+  });
+
+  $("workspace").addEventListener("click", openFolderDialog);
+  $("folder-apply").addEventListener("click", applyFolder);
+  $("folder-cancel").addEventListener("click", () => $("folder-dialog").close());
+  $("folder-go").addEventListener("click", () => showFolders($("folder-input").value.trim()));
+  $("folder-input").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") showFolders($("folder-input").value.trim());
   });
 
   $("save-project").addEventListener("click", async () => {

@@ -8,9 +8,10 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { WORKSPACE } from "./workspace.js";
+import { getWorkspace } from "./workspace.js";
 
-export const PROJECT_DIR = path.join(WORKSPACE, ".sukima");
+/** 保存先はワークスペースの中。切り替えたらプロジェクトも一緒に切り替わる。 */
+export const projectDir = () => path.join(getWorkspace(), ".sukima");
 export const DEFAULT_PROJECT = "current";
 
 /** 名前はファイル名に使うので、パス区切りや妙な文字を弾く。 */
@@ -22,16 +23,16 @@ export function assertProjectName(name) {
   return name;
 }
 
-const projectPath = (name) => path.join(PROJECT_DIR, `${assertProjectName(name)}.json`);
+const projectPath = (name) => path.join(projectDir(), `${assertProjectName(name)}.json`);
 
 /** 保存されているプロジェクト名の一覧（更新が新しい順）。 */
 export function listProjects() {
-  if (!fs.existsSync(PROJECT_DIR)) return [];
+  if (!fs.existsSync(projectDir())) return [];
   return fs
-    .readdirSync(PROJECT_DIR, { withFileTypes: true })
+    .readdirSync(projectDir(), { withFileTypes: true })
     .filter((e) => e.isFile() && e.name.endsWith(".json"))
     .map((e) => {
-      const full = path.join(PROJECT_DIR, e.name);
+      const full = path.join(projectDir(), e.name);
       return { name: e.name.slice(0, -5), updatedAt: fs.statSync(full).mtime.toISOString() };
     })
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -62,7 +63,7 @@ export function writeProject(name = DEFAULT_PROJECT, project) {
   }
   if (!Array.isArray(project.layers)) throw new Error("プロジェクトに layers がありません");
 
-  fs.mkdirSync(PROJECT_DIR, { recursive: true });
+  fs.mkdirSync(projectDir(), { recursive: true });
   const json = JSON.stringify(project, null, 2);
   fs.writeFileSync(projectPath(name), json, "utf8");
   return { name, bytes: Buffer.byteLength(json), path: `.sukima/${name}.json` };
@@ -80,10 +81,10 @@ export function deleteProject(name) {
  * fs.watch は1回の保存で何度も発火するので、少しまとめてから呼び出す。
  */
 export function watchProjects(onChange, { debounceMs = 120 } = {}) {
-  fs.mkdirSync(PROJECT_DIR, { recursive: true });
+  fs.mkdirSync(projectDir(), { recursive: true });
   const timers = new Map();
 
-  const watcher = fs.watch(PROJECT_DIR, (_event, filename) => {
+  const watcher = fs.watch(projectDir(), (_event, filename) => {
     if (!filename || !filename.endsWith(".json")) return;
     const name = filename.slice(0, -5);
     clearTimeout(timers.get(name));

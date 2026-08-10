@@ -16,7 +16,7 @@ import { listFontFiles, resolveFont } from "./fonts.js";
 import { POSITION_NAMES } from "./filters.js";
 import { FIT_MODES } from "./project.js";
 import { DEFAULT_PROJECT, deleteProject, listProjects, readProject, watchProjects, writeProject } from "./store.js";
-import { WORKSPACE, resolveInput, toRelative } from "./workspace.js";
+import { getWorkspace, listFolders, listRoots, resolveInput, setWorkspace, toRelative } from "./workspace.js";
 
 const PUBLIC_DIR = fileURLToPath(new URL("../public/", import.meta.url));
 const MEDIA_EXT = new Set([".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"]);
@@ -69,7 +69,7 @@ function readBody(req) {
 }
 
 /** ワークスペース内の動画を再帰的に探す（深さは控えめに）。 */
-function findMedia(dir = WORKSPACE, depth = 0) {
+function findMedia(dir = getWorkspace(), depth = 0) {
   if (depth > 2) return [];
   let entries;
   try {
@@ -134,7 +134,7 @@ async function handle(req, res, url) {
 
   if (req.method === "GET" && url.pathname === "/api/state") {
     sendJson(res, 200, {
-      workspace: WORKSPACE,
+      workspace: getWorkspace(),
       files: findMedia(),
       positions: POSITION_NAMES,
       fitModes: FIT_MODES,
@@ -202,6 +202,29 @@ async function handle(req, res, url) {
     return;
   }
 
+  // ---- 作業フォルダ ----
+
+  if (req.method === "GET" && url.pathname === "/api/workspace") {
+    sendJson(res, 200, { workspace: getWorkspace(), roots: listRoots() });
+    return;
+  }
+
+  // フォルダを選ぶための一覧。ブラウザを触っているのは本人なので、どこでも辿れてよい。
+  if (req.method === "GET" && url.pathname === "/api/folders") {
+    sendJson(res, 200, listFolders(q.get("path") || getWorkspace()));
+    return;
+  }
+
+  // UI からの切り替えは trusted 扱い。選んだフォルダは以後 AI にも開放される。
+  if (req.method === "POST" && url.pathname === "/api/workspace") {
+    const { path: dir } = await readBody(req);
+    const workspace = setWorkspace(dir, { trusted: true });
+    rewatch();
+    broadcast("workspace", { workspace });
+    sendJson(res, 200, { workspace, roots: listRoots(), files: findMedia() });
+    return;
+  }
+
   // 保存フォルダの変更をブラウザへ流す。AI が書き換えたらその場で画面に反映される。
   if (req.method === "GET" && url.pathname === "/api/events") {
     res.writeHead(200, {
@@ -251,11 +274,17 @@ const host = process.env.SUKIMA_HOST || "127.0.0.1";
 
 let stopWatching = null;
 
+/** ワークスペースが変わったら、監視対象のフォルダも張り替える。 */
+function rewatch() {
+  stopWatching?.();
+  stopWatching = watchProjects((name) => broadcast("project", { name }));
+}
+
 server.listen(port, host, () => {
   // ファイル監視はサーバーが立ってから。MCP 側の保存もここで拾う。
-  stopWatching = watchProjects((name) => broadcast("project", { name }));
+  rewatch();
   console.log(`Sukima UI: http://${host}:${port}`);
-  console.log(`ワークスペース: ${WORKSPACE}`);
+  console.log(`ワークスペース: ${getWorkspace()}`);
 });
 
 server.on("close", () => {

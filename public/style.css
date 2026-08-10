@@ -153,6 +153,45 @@ main {
   font-size: 13px;
 }
 
+/* 要素が増えた行なので、縦積みに崩れないよう全部 nowrap にする */
+.timeline-head > * {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+#save-status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 22ch;
+  flex-shrink: 1;
+}
+
+.timeline-head input,
+.timeline-head select {
+  width: auto;
+  max-width: 140px;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+
+.timeline-head button {
+  white-space: nowrap;
+}
+
+/* AI が書き換えたときに一瞬光らせる */
+@keyframes flash-sync {
+  from {
+    background: rgba(91, 157, 255, 0.35);
+  }
+  to {
+    background: transparent;
+  }
+}
+
+.tracks.synced {
+  animation: flash-sync 0.9s ease-out;
+}
+
 /* レイヤーを縦に積んだトラック表示。上に描かれるレイヤーほど画面でも上。 */
 .tracks {
   position: relative;

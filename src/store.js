@@ -1,0 +1,104 @@
+/**
+ * プロジェクトの保存場所。
+ *
+ * MCP サーバーと Web UI は別プロセスなので、状態はメモリではなくファイルで共有する。
+ * ワークスペース直下の `.sukima/` に `<名前>.json` として置き、
+ * 変更は fs.watch で拾って UI に流す（→ AI の操作がそのまま画面に映る）。
+ */
+import fs from "node:fs";
+import path from "node:path";
+
+import { WORKSPACE } from "./workspace.js";
+
+export const PROJECT_DIR = path.join(WORKSPACE, ".sukima");
+export const DEFAULT_PROJECT = "current";
+
+/** 名前はファイル名に使うので、パス区切りや妙な文字を弾く。 */
+export function assertProjectName(name) {
+  if (typeof name !== "string" || name.trim() === "") throw new Error("プロジェクト名が空です");
+  if (!/^[^\\/:*?"<>|]{1,64}$/.test(name) || name === "." || name === "..") {
+    throw new Error(`プロジェクト名に使えない文字が含まれています: ${name}`);
+  }
+  return name;
+}
+
+const projectPath = (name) => path.join(PROJECT_DIR, `${assertProjectName(name)}.json`);
+
+/** 保存されているプロジェクト名の一覧（更新が新しい順）。 */
+export function listProjects() {
+  if (!fs.existsSync(PROJECT_DIR)) return [];
+  return fs
+    .readdirSync(PROJECT_DIR, { withFileTypes: true })
+    .filter((e) => e.isFile() && e.name.endsWith(".json"))
+    .map((e) => {
+      const full = path.join(PROJECT_DIR, e.name);
+      return { name: e.name.slice(0, -5), updatedAt: fs.statSync(full).mtime.toISOString() };
+    })
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export function projectExists(name = DEFAULT_PROJECT) {
+  return fs.existsSync(projectPath(name));
+}
+
+/** 読み込み。無ければ null（「まだ作っていない」を例外にしない）。 */
+export function readProject(name = DEFAULT_PROJECT) {
+  const file = projectPath(name);
+  if (!fs.existsSync(file)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (err) {
+    throw new Error(`プロジェクト「${name}」を読めませんでした: ${err.message}`);
+  }
+}
+
+/**
+ * 保存。編集途中の状態も保存できるよう、ここでは中身の妥当性までは見ない
+ * （レイヤーの整合性は書き出すときに検証する）。
+ */
+export function writeProject(name = DEFAULT_PROJECT, project) {
+  if (!project || typeof project !== "object" || Array.isArray(project)) {
+    throw new Error("プロジェクトはオブジェクトで渡してください");
+  }
+  if (!Array.isArray(project.layers)) throw new Error("プロジェクトに layers がありません");
+
+  fs.mkdirSync(PROJECT_DIR, { recursive: true });
+  const json = JSON.stringify(project, null, 2);
+  fs.writeFileSync(projectPath(name), json, "utf8");
+  return { name, bytes: Buffer.byteLength(json), path: `.sukima/${name}.json` };
+}
+
+export function deleteProject(name) {
+  const file = projectPath(name);
+  if (!fs.existsSync(file)) return false;
+  fs.rmSync(file);
+  return true;
+}
+
+/**
+ * 保存フォルダの変更を監視する。
+ * fs.watch は1回の保存で何度も発火するので、少しまとめてから呼び出す。
+ */
+export function watchProjects(onChange, { debounceMs = 120 } = {}) {
+  fs.mkdirSync(PROJECT_DIR, { recursive: true });
+  const timers = new Map();
+
+  const watcher = fs.watch(PROJECT_DIR, (_event, filename) => {
+    if (!filename || !filename.endsWith(".json")) return;
+    const name = filename.slice(0, -5);
+    clearTimeout(timers.get(name));
+    timers.set(
+      name,
+      setTimeout(() => {
+        timers.delete(name);
+        onChange(name);
+      }, debounceMs)
+    );
+  });
+
+  return () => {
+    for (const t of timers.values()) clearTimeout(t);
+    timers.clear();
+    watcher.close();
+  };
+}

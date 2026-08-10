@@ -11,6 +11,7 @@ import { renderEdit } from "./edit.js";
 import { probe } from "./ffmpeg.js";
 import { buildTimeline, previewFrames } from "./preview.js";
 import { FIT_MODES } from "./project.js";
+import { DEFAULT_PROJECT, listProjects, readProject, writeProject } from "./store.js";
 import { listFontFiles, resolveFont } from "./fonts.js";
 import { POSITION_NAMES } from "./filters.js";
 import { WORKSPACE, resolveInput, resolveInWorkspace, toRelative } from "./workspace.js";
@@ -256,12 +257,21 @@ tool(
     description:
       "複数の動画とテキストをレイヤーに重ねて1本に合成する。動画を時間軸に並べればカット繋ぎ、小さい枠で上のレイヤーに置けばワイプ（PiP）になる。1つの素材にテキストを載せるだけなら edit_video の方が速い。",
     inputSchema: {
-      project: projectSchema.describe("合成の設計図"),
+      project: projectSchema.optional().describe("合成の設計図。name を指定する場合は省略できる"),
+      name: z.string().optional().describe("保存済みプロジェクトの名前（project の代わりに使う）"),
       output: z.string().describe("出力動画（ワークスペース内の相対パス）"),
       ...encodeSchema,
     },
   },
-  async ({ preview = true, ...args }) => {
+  async ({ preview = true, name, ...args }) => {
+    // project を省いて name だけ渡せば、保存済みのプロジェクトをそのまま書き出せる
+    if (!args.project && name) {
+      const saved = readProject(name);
+      if (!saved) throw new Error(`プロジェクト「${name}」が見つかりません`);
+      args.project = saved;
+    }
+    if (!args.project) throw new Error("project か name のどちらかを指定してください");
+
     const result = await renderProject(args);
     if (!preview) return result;
     const sheet = await buildTimeline({ input: result.output, count: 8, columns: 4, thumbWidth: 220 });
@@ -271,6 +281,53 @@ tool(
       images: [sheet.base64],
     };
   }
+);
+
+tool(
+  "save_project",
+  {
+    title: "プロジェクトを保存",
+    description:
+      "編集中のプロジェクトをワークスペースに保存する。Web UI（npm run ui）を開いていれば、保存した内容がその場で画面に反映される。書き出す前の下組みを人間に見せたいときや、続きを後で編集したいときに使う。",
+    inputSchema: {
+      project: projectSchema.describe("保存する設計図"),
+      name: z
+        .string()
+        .optional()
+        .describe(`プロジェクト名。既定 "${DEFAULT_PROJECT}"（UI が最初に開くのはこの名前）`),
+    },
+  },
+  async ({ project, name = DEFAULT_PROJECT }) => ({
+    ...writeProject(name, project),
+    note: "Web UI を開いていれば自動で反映されます",
+  })
+);
+
+tool(
+  "load_project",
+  {
+    title: "プロジェクトを読み込む",
+    description:
+      "保存済みのプロジェクトを読み込む。人間が UI で組んだ続きを引き継いで編集したいときに使う。",
+    inputSchema: {
+      name: z.string().optional().describe(`プロジェクト名。既定 "${DEFAULT_PROJECT}"`),
+    },
+  },
+  ({ name = DEFAULT_PROJECT }) => {
+    const project = readProject(name);
+    if (!project) throw new Error(`プロジェクト「${name}」が見つかりません`);
+    return { name, project };
+  }
+);
+
+tool(
+  "list_projects",
+  {
+    title: "保存済みプロジェクト一覧",
+    description: "ワークスペースに保存されているプロジェクトを新しい順に一覧する。",
+    inputSchema: {},
+  },
+  () => ({ projects: listProjects() })
 );
 
 tool(

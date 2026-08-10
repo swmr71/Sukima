@@ -48,10 +48,13 @@ test("ツールが一通り公開されている", async () => {
     "edit_video",
     "list_fonts",
     "list_media",
+    "list_projects",
+    "load_project",
     "preview_frame",
     "preview_timeline",
     "probe_media",
     "render_project",
+    "save_project",
   ]);
 });
 
@@ -154,4 +157,37 @@ test("render_project が複数ソースを合成する", async () => {
   assert.equal(result.resolution, "320x240");
   assert.equal(result.layers.length, 3);
   assert.ok(res.content.some((c) => c.type === "image"), "プレビュー画像が添付されていない");
+});
+
+test("save_project で保存したものを load_project で読み戻せる", async () => {
+  const project = {
+    layers: [{ name: "ベース", clips: [{ type: "video", source: "demo.mp4", start: 0, duration: 2 }] }],
+  };
+  const saved = await client.callTool({ name: "save_project", arguments: { project, name: "mcp-test" } });
+  assert.notEqual(saved.isError, true, saved.content[0].text);
+  assert.equal(parse(saved).path, ".sukima/mcp-test.json");
+
+  const loaded = await client.callTool({ name: "load_project", arguments: { name: "mcp-test" } });
+  assert.deepEqual(parse(loaded).project.layers[0].clips[0].source, "demo.mp4");
+
+  const list = await client.callTool({ name: "list_projects", arguments: {} });
+  assert.ok(parse(list).projects.some((p) => p.name === "mcp-test"));
+});
+
+test("保存済みプロジェクトを名前だけで書き出せる", async () => {
+  const res = await client.callTool({
+    name: "render_project",
+    arguments: { name: "mcp-test", output: "from-name.mp4", preset: "ultrafast", preview: false },
+  });
+  assert.notEqual(res.isError, true, res.content[0].text);
+  assert.equal(parse(res).output, "from-name.mp4");
+});
+
+test("無い名前を指定したらエラーになる", async () => {
+  const res = await client.callTool({
+    name: "render_project",
+    arguments: { name: "存在しない", output: "x.mp4" },
+  });
+  assert.equal(res.isError, true);
+  assert.match(res.content[0].text, /見つかりません/);
 });

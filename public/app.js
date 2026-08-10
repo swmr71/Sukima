@@ -601,6 +601,104 @@ function renderInspectorValues() {
   }
 }
 
+// ---- 保存と同期 ----
+//
+// プロジェクトはワークスペースの .sukima/ にファイルとして置かれる。
+// MCP サーバーも同じファイルを読み書きするので、AI の編集がここに流れてくる。
+
+let saveTimer = null;
+let lastSavedJson = null;
+
+const projectName = () => $("project-name").value.trim() || "current";
+
+/** 編集のたびに保存する。ブラウザを閉じても続きから再開できるように。 */
+function scheduleSave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveNow, 700);
+}
+
+async function saveNow({ quiet = true } = {}) {
+  const project = buildProject();
+  const json = JSON.stringify(project);
+  if (quiet && json === lastSavedJson) return;
+  try {
+    await postJson("/api/project", { name: projectName(), project });
+    lastSavedJson = json;
+    $("save-status").textContent = `保存済み ${new Date().toLocaleTimeString()}`;
+  } catch (err) {
+    $("save-status").textContent = `保存できません: ${err.message}`;
+  }
+}
+
+/** 保存されているプロジェクトを画面に流し込む。 */
+function applyProject(project) {
+  if (!project || !Array.isArray(project.layers) || project.layers.length === 0) return false;
+  state.project = {
+    width: project.width ?? null,
+    height: project.height ?? null,
+    fps: project.fps ?? null,
+    background: project.background ?? "black",
+    fadeIn: project.fadeIn ?? 0,
+    fadeOut: project.fadeOut ?? 0,
+    layers: project.layers.map((l) => ({ name: l.name ?? "レイヤー", clips: (l.clips ?? []).map((c) => ({ ...c })) })),
+  };
+  state.selected = null;
+  state.activeLayer = null;
+  syncOutputInputs();
+  $("background").value = state.project.background;
+  $("fade-in").value = state.project.fadeIn;
+  $("fade-out").value = state.project.fadeOut;
+  render();
+  // 素材の情報はインスペクタの表示とトリムの上限に要るので、先に集めておく
+  Promise.all([...new Set(allClips().filter((c) => c.type === "video").map((c) => c.source))].map(probeSource))
+    .then(() => renderInspector())
+    .catch(() => {});
+  return true;
+}
+
+async function loadProject(name = projectName()) {
+  const { project } = await (await api(`/api/project?name=${encodeURIComponent(name)}`)).json();
+  if (!applyProject(project)) return false;
+  lastSavedJson = JSON.stringify(buildProject());
+  $("project-name").value = name;
+  schedulePreview();
+  return true;
+}
+
+async function refreshProjectList() {
+  const { projects } = await (await api("/api/projects")).json();
+  $("project-select").replaceChildren(
+    el("option", { value: "", textContent: "保存済み…" }),
+    ...projects.map((p) => el("option", { value: p.name, textContent: p.name }))
+  );
+}
+
+/**
+ * サーバーからの通知で、AI（MCP）側の編集を取り込む。
+ * 自分が保存した内容と同じなら、書き戻しの反響なので何もしない。
+ */
+function connectEvents() {
+  const source = new EventSource("/api/events");
+  source.addEventListener("project", async (ev) => {
+    const { name } = JSON.parse(ev.data);
+    if (name !== projectName()) {
+      refreshProjectList();
+      return;
+    }
+    const { project } = await (await api(`/api/project?name=${encodeURIComponent(name)}`)).json();
+    if (!project || JSON.stringify(project) === lastSavedJson) return;
+
+    applyProject(project);
+    lastSavedJson = JSON.stringify(buildProject());
+    $("save-status").textContent = `AI が更新しました ${new Date().toLocaleTimeString()}`;
+    $("tracks").classList.remove("synced");
+    void $("tracks").offsetWidth; // アニメーションを再生し直すため
+    $("tracks").classList.add("synced");
+    schedulePreview();
+    refreshProjectList();
+  });
+}
+
 // ---- プレビュー ----
 
 let previewTimer = null;
@@ -684,10 +782,14 @@ async function renderProject() {
 function render() {
   renderTracks();
   renderInspector();
+  // どの操作も最後に render() を通るので、保存の起点はここ1か所で足りる
+  scheduleSave();
   const d = projectDuration();
   $("duration-label").textContent = d ? `全体 ${fmt(d)}` : "";
   const p = state.project;
-  $("project-info").textContent = p.width ? `${p.width}x${p.height} / ${p.fps ?? "-"}fps` : "";
+  $("project-info").textContent = p.width
+    ? [`${p.width}x${p.height}`, p.fps ? `${p.fps}fps` : null].filter(Boolean).join(" / ")
+    : "";
 }
 
 function syncOutputInputs() {
@@ -789,6 +891,18 @@ async function main() {
     if (!splitSelected()) $("preview-status").textContent = "再生ヘッドをクリップの内側に置いてください";
   });
 
+  $("save-project").addEventListener("click", async () => {
+    await saveNow({ quiet: false });
+    await refreshProjectList();
+  });
+
+  $("project-select").addEventListener("change", async (ev) => {
+    const name = ev.target.value;
+    if (!name) return;
+    await loadProject(name);
+    $("save-status").textContent = `「${name}」を読み込みました`;
+  });
+
   $("copy-json").addEventListener("click", async () => {
     await navigator.clipboard.writeText(JSON.stringify(buildProject(), null, 2));
     $("preview-status").textContent = "プロジェクトJSONをコピーしました";
@@ -799,7 +913,17 @@ async function main() {
   $("render").addEventListener("click", renderProject);
 
   window.addEventListener("resize", () => render());
-  render();
+
+  await refreshProjectList();
+  connectEvents();
+
+  // 前回の続きがあれば復元する（ブラウザを閉じても消えない）
+  const restored = await loadProject().catch(() => false);
+  if (restored) {
+    $("save-status").textContent = "前回の続きを開きました";
+  } else {
+    render();
+  }
 }
 
 main();

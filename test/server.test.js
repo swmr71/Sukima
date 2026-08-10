@@ -120,3 +120,55 @@ test("public の外は取れない", async () => {
   const res = await fetch(`${base}/../src/server.js`);
   assert.equal(res.status, 404);
 });
+
+// ---- プロジェクトの保存と同期 ----
+
+test("プロジェクトを保存して読み戻せる", async () => {
+  const project = { layers: [{ name: "ベース", clips: [{ type: "video", source: "sample.mp4" }] }] };
+  const saved = await (await post("/api/project", { name: "ui-test", project })).json();
+  assert.equal(saved.path, ".sukima/ui-test.json");
+
+  const loaded = await (await fetch(`${base}/api/project?name=ui-test`)).json();
+  assert.deepEqual(loaded.project, project);
+
+  const { projects } = await (await fetch(`${base}/api/projects`)).json();
+  assert.ok(projects.some((p) => p.name === "ui-test"));
+});
+
+test("未保存の名前を読んでも 200 で null が返る", async () => {
+  const res = await fetch(`${base}/api/project?name=まだ無い`);
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).project, null);
+});
+
+test("MCP 側の保存が SSE でブラウザに届く", async () => {
+  const { writeProject } = await import("../src/store.js");
+
+  const res = await fetch(`${base}/api/events`);
+  assert.equal(res.headers.get("content-type"), "text/event-stream; charset=utf-8");
+  const reader = res.body.getReader();
+  await reader.read(); // 最初の retry 行
+
+  // AI が別プロセスから保存した想定
+  setTimeout(() => writeProject("同期テスト", { layers: [] }), 100);
+
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    if (buffer.includes("同期テスト")) break;
+  }
+  await reader.cancel();
+
+  assert.match(buffer, /event: project/);
+  assert.match(buffer, /同期テスト/);
+});
+
+test("プロジェクトを削除できる", async () => {
+  await post("/api/project", { name: "消す対象", project: { layers: [] } });
+  const res = await fetch(`${base}/api/project?name=消す対象`, { method: "DELETE" });
+  assert.equal((await res.json()).deleted, true);
+});

@@ -141,3 +141,6 @@ dist
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 .vite/
+
+# Sukima のプロジェクト保存先（ワークスペースがリポジトリ直下のとき用）
+.sukima/

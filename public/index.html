@@ -43,7 +43,13 @@
             <span>タイムライン</span>
             <span id="duration-label" class="muted mono"></span>
             <span class="spacer"></span>
-            <button id="copy-json" class="ghost" type="button">プロジェクトJSONをコピー</button>
+            <span id="save-status" class="muted"></span>
+            <select id="project-select" aria-label="保存済みプロジェクト">
+              <option value="">保存済み…</option>
+            </select>
+            <input id="project-name" type="text" value="current" aria-label="プロジェクト名" />
+            <button id="save-project" class="ghost" type="button">保存</button>
+            <button id="copy-json" class="ghost" type="button">JSONをコピー</button>
           </div>
           <div id="tracks" class="tracks">
             <div id="playhead" class="playhead" hidden></div>

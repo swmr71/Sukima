@@ -15,6 +15,7 @@ import { probe } from "./ffmpeg.js";
 import { listFontFiles, resolveFont } from "./fonts.js";
 import { POSITION_NAMES } from "./filters.js";
 import { FIT_MODES } from "./project.js";
+import { DEFAULT_PROJECT, deleteProject, listProjects, readProject, watchProjects, writeProject } from "./store.js";
 import { WORKSPACE, resolveInput, toRelative } from "./workspace.js";
 
 const PUBLIC_DIR = fileURLToPath(new URL("../public/", import.meta.url));
@@ -177,12 +178,64 @@ async function handle(req, res, url) {
     return;
   }
 
+  // ---- プロジェクトの保存（MCP と共有する） ----
+
+  if (req.method === "GET" && url.pathname === "/api/projects") {
+    sendJson(res, 200, { projects: listProjects() });
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/project") {
+    const name = q.get("name") || DEFAULT_PROJECT;
+    sendJson(res, 200, { name, project: readProject(name) });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/project") {
+    const { name = DEFAULT_PROJECT, project } = await readBody(req);
+    sendJson(res, 200, writeProject(name, project));
+    return;
+  }
+
+  if (req.method === "DELETE" && url.pathname === "/api/project") {
+    sendJson(res, 200, { deleted: deleteProject(q.get("name")) });
+    return;
+  }
+
+  // 保存フォルダの変更をブラウザへ流す。AI が書き換えたらその場で画面に反映される。
+  if (req.method === "GET" && url.pathname === "/api/events") {
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+    res.write("retry: 2000\n\n");
+    clients.add(res);
+    req.on("close", () => clients.delete(res));
+    return;
+  }
+
   if (req.method === "GET") {
     serveStatic(res, url.pathname);
     return;
   }
 
   sendJson(res, 404, { error: "not found" });
+}
+
+/** SSE で繋がっているブラウザ。 */
+const clients = new Set();
+
+function broadcast(event, data) {
+  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const res of clients) {
+    try {
+      res.write(payload);
+    } catch {
+      clients.delete(res);
+    }
+  }
 }
 
 const server = http.createServer((req, res) => {
@@ -196,9 +249,19 @@ const server = http.createServer((req, res) => {
 const port = Number(process.env.SUKIMA_PORT || 5173);
 const host = process.env.SUKIMA_HOST || "127.0.0.1";
 
+let stopWatching = null;
+
 server.listen(port, host, () => {
+  // ファイル監視はサーバーが立ってから。MCP 側の保存もここで拾う。
+  stopWatching = watchProjects((name) => broadcast("project", { name }));
   console.log(`Sukima UI: http://${host}:${port}`);
   console.log(`ワークスペース: ${WORKSPACE}`);
+});
+
+server.on("close", () => {
+  stopWatching?.();
+  for (const res of clients) res.end();
+  clients.clear();
 });
 
 export { server };

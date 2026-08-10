@@ -9,45 +9,43 @@
   <body>
     <header>
       <h1>Sukima</h1>
-      <select id="file-select" aria-label="編集する動画">
-        <option value="">動画を選ぶ…</option>
+      <select id="source-select" aria-label="追加する素材">
+        <option value="">素材を選ぶ…</option>
       </select>
-      <span id="media-info" class="muted"></span>
+      <button id="add-video" class="ghost" type="button">＋ 動画</button>
+      <button id="add-text" class="ghost" type="button">＋ テキスト</button>
+      <button id="add-layer" class="ghost" type="button">＋ レイヤー</button>
       <span class="spacer"></span>
+      <span id="project-info" class="muted"></span>
       <span id="workspace" class="muted"></span>
     </header>
 
     <main>
       <section class="stage">
         <div class="viewer" id="viewer">
-          <video id="video" controls preload="metadata"></video>
-          <img id="preview" alt="焼き込みプレビュー" hidden />
-          <div id="viewer-empty" class="empty">左上のセレクトから動画を選んでください</div>
-          <div id="preview-badge" class="badge" hidden>焼き込みプレビュー</div>
+          <img id="preview" alt="合成プレビュー" hidden />
+          <video id="result-video" controls preload="metadata" hidden></video>
+          <div id="viewer-empty" class="empty">素材を選んで「＋ 動画」で置いてください</div>
         </div>
 
         <div class="viewer-bar">
-          <label class="toggle">
-            <input type="checkbox" id="preview-toggle" />
-            <span>仕上がりプレビュー</span>
-          </label>
-          <button id="preview-refresh" class="ghost" type="button">この位置を更新</button>
+          <div class="segmented">
+            <button id="mode-preview" class="seg active" type="button">合成プレビュー</button>
+            <button id="mode-result" class="seg" type="button" disabled>書き出し結果</button>
+          </div>
+          <span id="playhead-label" class="mono">0:00.0</span>
           <span id="preview-status" class="muted"></span>
         </div>
 
         <div class="timeline-wrap">
           <div class="timeline-head">
             <span>タイムライン</span>
-            <span id="playhead-label" class="muted mono">0:00.0</span>
+            <span id="duration-label" class="muted mono"></span>
             <span class="spacer"></span>
-            <button id="add-text" class="ghost" type="button">＋ テキスト</button>
+            <button id="copy-json" class="ghost" type="button">プロジェクトJSONをコピー</button>
           </div>
-          <div id="timeline" class="timeline">
-            <div id="thumbs" class="thumbs"></div>
-            <div id="fade-in-region" class="fade-region fade-in" hidden></div>
-            <div id="fade-out-region" class="fade-region fade-out" hidden></div>
-            <div id="clips" class="clips"></div>
-            <div id="playhead" class="playhead"></div>
+          <div id="tracks" class="tracks">
+            <div id="playhead" class="playhead" hidden></div>
           </div>
           <div id="ruler" class="ruler"></div>
         </div>
@@ -55,26 +53,28 @@
 
       <aside class="panel">
         <details open>
-          <summary>全体のフェード</summary>
-          <div class="grid2">
-            <label>フェードイン<input type="number" id="fade-in" min="0" step="0.1" value="0" /></label>
-            <label>フェードアウト<input type="number" id="fade-out" min="0" step="0.1" value="0" /></label>
-            <label>色<input type="text" id="fade-color" value="black" /></label>
-            <label class="check"><input type="checkbox" id="audio-fade" checked />音声も一緒に</label>
+          <summary>選択中のクリップ</summary>
+          <div id="inspector" class="inspector">
+            <p class="muted">タイムラインのクリップを選んでください。</p>
           </div>
         </details>
 
-        <details open>
-          <summary>テキスト<span id="clip-count" class="muted"></span></summary>
-          <div id="inspector" class="inspector">
-            <p class="muted">タイムラインのテキストを選ぶか、「＋ テキスト」で追加してください。</p>
+        <details>
+          <summary>出力設定</summary>
+          <div class="grid2">
+            <label>幅<input type="number" id="width" step="2" min="16" /></label>
+            <label>高さ<input type="number" id="height" step="2" min="16" /></label>
+            <label>fps<input type="number" id="fps" step="1" min="1" /></label>
+            <label>下地の色<input type="text" id="background" value="black" /></label>
+            <label>全体フェードイン<input type="number" id="fade-in" min="0" step="0.1" value="0" /></label>
+            <label>全体フェードアウト<input type="number" id="fade-out" min="0" step="0.1" value="0" /></label>
           </div>
         </details>
 
         <details open>
           <summary>書き出し</summary>
           <div class="grid1">
-            <label>出力ファイル名<input type="text" id="output" value="edited.mp4" /></label>
+            <label>出力ファイル名<input type="text" id="output" value="composed.mp4" /></label>
             <div class="grid2">
               <label>画質 crf<input type="number" id="crf" min="0" max="51" value="20" /></label>
               <label

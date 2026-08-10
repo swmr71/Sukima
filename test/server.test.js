@@ -66,14 +66,23 @@ test("GET /api/thumb が JPEG を返す", async () => {
   assert.equal(buf.subarray(0, 2).toString("hex"), "ffd8");
 });
 
-test("POST /api/preview が編集を反映した1コマを返す", async () => {
-  const res = await post("/api/preview", {
-    input: "sample.mp4",
-    time: 2,
-    texts: [{ text: "プレビュー", start: 1, end: 3, position: "center" }],
-    fadeIn: 0.5,
-    width: 320,
-  });
+/** UI が組み立てるのと同じ形のプロジェクト。 */
+const uiProject = {
+  fadeIn: 0.3,
+  layers: [
+    { name: "ベース", clips: [{ type: "video", source: "sample.mp4", start: 0, duration: 3 }] },
+    {
+      name: "ワイプ",
+      clips: [
+        { type: "video", source: "sample.mp4", start: 1, in: 2, duration: 2, x: 200, y: 10, width: 100, height: 60, fit: "cover" },
+      ],
+    },
+    { name: "テロップ", clips: [{ type: "text", text: "プレビュー", start: 0.5, end: 3, position: "center" }] },
+  ],
+};
+
+test("POST /api/preview が合成を反映した1コマを返す", async () => {
+  const res = await post("/api/preview", { project: uiProject, time: 2, width: 320 });
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("content-type"), "image/jpeg");
   assert.ok((await res.arrayBuffer()).byteLength > 1000);
@@ -81,17 +90,24 @@ test("POST /api/preview が編集を反映した1コマを返す", async () => {
 
 test("POST /api/render が書き出して結果を返す", async () => {
   const res = await post("/api/render", {
-    input: "sample.mp4",
+    project: uiProject,
     output: "ui-out.mp4",
-    texts: [{ text: "書き出し", start: 0, end: 2 }],
-    fadeIn: 0.3,
-    fadeOut: 0.3,
     preset: "ultrafast",
   });
   assert.equal(res.status, 200);
   const result = await res.json();
   assert.equal(result.output, "ui-out.mp4");
+  assert.equal(result.layers.length, 3);
   assert.ok(fs.existsSync(path.join(workspace, "ui-out.mp4")));
+});
+
+test("壊れたプロジェクトは 400 とメッセージを返す", async () => {
+  const res = await post("/api/render", {
+    project: { layers: [{ clips: [{ type: "text", text: "字だけ", start: 0, end: 2 }] }] },
+    output: "bad.mp4",
+  });
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).error, /映像クリップが1つもありません/);
 });
 
 test("不正な入力は 400 とメッセージを返す", async () => {

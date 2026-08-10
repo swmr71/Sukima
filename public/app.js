@@ -1,55 +1,36 @@
 /**
- * Sukima Web UI。
- * 編集の実体はサーバー側（MCP と共通の edit.js）にあるので、ここは
- * 「状態を持ってタイムラインを描き、API を叩く」だけに徹する。
+ * Sukima の Web UI。
+ * 画面の状態はそのまま「プロジェクト」（MCP の render_project に渡す形）なので、
+ * ここで組んだものを JSON でコピーして AI に渡す、といった行き来ができる。
  */
 
 const $ = (id) => document.getElementById(id);
-
-const state = {
-  workspace: "",
-  positions: [],
-  fonts: [],
-  input: null,
-  duration: 0,
-  texts: [],
-  selected: null,
-  playhead: 0,
-  nextId: 1,
+const el = (tag, props = {}, children = []) => {
+  const node = Object.assign(document.createElement(tag), props);
+  for (const c of [].concat(children)) node.append(c);
+  return node;
 };
 
-const el = {
-  fileSelect: $("file-select"),
-  mediaInfo: $("media-info"),
-  workspace: $("workspace"),
-  video: $("video"),
-  preview: $("preview"),
-  viewerEmpty: $("viewer-empty"),
-  previewBadge: $("preview-badge"),
-  previewToggle: $("preview-toggle"),
-  previewRefresh: $("preview-refresh"),
-  previewStatus: $("preview-status"),
-  timeline: $("timeline"),
-  thumbs: $("thumbs"),
-  clips: $("clips"),
-  playhead: $("playhead"),
-  playheadLabel: $("playhead-label"),
-  ruler: $("ruler"),
-  fadeInRegion: $("fade-in-region"),
-  fadeOutRegion: $("fade-out-region"),
-  addText: $("add-text"),
-  inspector: $("inspector"),
-  clipCount: $("clip-count"),
-  fadeIn: $("fade-in"),
-  fadeOut: $("fade-out"),
-  fadeColor: $("fade-color"),
-  audioFade: $("audio-fade"),
-  output: $("output"),
-  crf: $("crf"),
-  preset: $("preset"),
-  overwrite: $("overwrite"),
-  render: $("render"),
-  renderStatus: $("render-status"),
+const LANE_LABEL_WIDTH = 164;
+
+const state = {
+  sources: [], // {path, sizeBytes}
+  infoCache: new Map(), // path -> probe 結果
+  positions: [],
+  fitModes: [],
+  project: {
+    width: null,
+    height: null,
+    fps: null,
+    background: "black",
+    fadeIn: 0,
+    fadeOut: 0,
+    layers: [{ name: "レイヤー1", clips: [] }],
+  },
+  selected: null, // {layer, clip}
+  activeLayer: null, // クリップの追加先。レーンをクリックすると切り替わる
+  playhead: 0,
+  mode: "preview",
 };
 
 const fmt = (s) => {
@@ -58,185 +39,339 @@ const fmt = (s) => {
   return `${m}:${rest < 10 ? "0" : ""}${rest.toFixed(1)}`;
 };
 
-const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
-const round = (v) => Number(v.toFixed(2));
+/** 数値を丸める。壊れた計算結果がプロジェクトに入り込まないよう非有限値は弾く。 */
+const round = (v, digits = 3) => (Number.isFinite(Number(v)) ? Number(Number(v).toFixed(digits)) : 0);
+
+/** クリップの終了時刻。動画は start+duration、テキストは end。 */
+const clipEnd = (clip) => (clip.type === "video" ? clip.start + clip.duration : clip.end);
+
+/** 全体の長さ。一番遅く終わるクリップに合わせる（最低 1 秒）。 */
+function projectDuration() {
+  const ends = state.project.layers.flatMap((l) => l.clips.map(clipEnd));
+  return ends.length ? Math.max(...ends, 1) : 0;
+}
+
+const allClips = () => state.project.layers.flatMap((l) => l.clips);
+
+/** クリップの追加先レイヤー。明示的に選ばれていなければ一番上を使う。 */
+function activeLayer() {
+  const layers = state.project.layers;
+  if (state.activeLayer && layers.includes(state.activeLayer)) return state.activeLayer;
+  return layers[layers.length - 1];
+}
+
+// ---- サーバーとのやりとり ----
 
 async function api(path, options) {
   const res = await fetch(path, options);
   if (!res.ok) {
-    const body = await res.json().catch(() => ({ error: res.statusText }));
-    throw new Error(body.error || "リクエストに失敗しました");
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || `${res.status} ${res.statusText}`);
   }
   return res;
 }
 
-// ---- 起動 ----
+const postJson = (path, body) =>
+  api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
-async function boot() {
-  const data = await (await api("/api/state")).json();
-  state.workspace = data.workspace;
-  state.positions = data.positions;
-  state.fonts = data.fonts;
-  el.workspace.textContent = data.workspace;
-
-  for (const f of data.files) {
-    const opt = document.createElement("option");
-    opt.value = f.path;
-    opt.textContent = f.path;
-    el.fileSelect.append(opt);
-  }
-  if (!data.files.length) {
-    el.viewerEmpty.textContent = "ワークスペースに動画が見つかりません";
-  }
+async function probeSource(path) {
+  if (state.infoCache.has(path)) return state.infoCache.get(path);
+  const info = await (await api(`/api/probe?input=${encodeURIComponent(path)}`)).json();
+  state.infoCache.set(path, info);
+  return info;
 }
 
-async function loadVideo(input) {
-  state.input = input;
-  state.texts = [];
-  state.selected = null;
-  state.playhead = 0;
+// ---- プロジェクトの組み立て ----
 
-  const info = await (await api(`/api/probe?input=${encodeURIComponent(input)}`)).json();
-  state.duration = info.duration || 0;
-  el.mediaInfo.textContent = `${info.width}x${info.height} / ${fmt(state.duration)} / ${info.fps}fps / 音声${
-    info.hasAudio ? "あり" : "なし"
-  }`;
+/** サーバーに渡す形。null（自動）の項目は落とす。 */
+function buildProject() {
+  const p = state.project;
+  const project = { background: p.background, fadeIn: p.fadeIn, fadeOut: p.fadeOut, layers: [] };
+  for (const key of ["width", "height", "fps"]) {
+    if (p[key]) project[key] = Number(p[key]);
+  }
+  project.layers = p.layers.map((layer) => ({
+    name: layer.name,
+    clips: layer.clips.map((c) => ({ ...c })),
+  }));
+  return project;
+}
 
-  el.video.src = `/api/video?input=${encodeURIComponent(input)}`;
-  el.video.hidden = false;
-  el.viewerEmpty.hidden = true;
-
-  const base = input.replace(/\.[^.]+$/, "");
-  el.output.value = `${base}-edited.mp4`;
-
-  buildThumbs();
-  buildRuler();
+async function addVideoClip(source) {
+  const info = await probeSource(source);
+  const layer = activeLayer();
+  // 同じレイヤーに既にクリップがあれば、その後ろに繋げる（重ねたいなら後からドラッグで動かす）
+  const laneEnd = layer.clips.length ? Math.max(...layer.clips.map(clipEnd)) : 0;
+  const clip = {
+    type: "video",
+    source,
+    start: round(Math.max(state.playhead, laneEnd)),
+    in: 0,
+    duration: round(info.duration),
+    fit: "contain",
+    opacity: 1,
+    fadeIn: 0,
+    fadeOut: 0,
+    volume: 1,
+    mute: false,
+  };
+  layer.clips.push(clip);
+  // 最初の素材で出力サイズが決まる。UI にも実際の数値を出しておく。
+  if (!state.project.width && info.width) {
+    state.project.width = info.width;
+    state.project.height = info.height;
+    state.project.fps = info.fps;
+    syncOutputInputs();
+  }
+  select(layer, clip);
   render();
 }
 
-function buildThumbs() {
-  el.thumbs.replaceChildren();
-  const count = 10;
-  for (let i = 0; i < count; i += 1) {
-    const time = ((i + 0.5) * state.duration) / count;
-    const img = document.createElement("img");
-    img.loading = "lazy";
-    img.alt = "";
-    img.src = `/api/thumb?input=${encodeURIComponent(state.input)}&time=${time.toFixed(2)}&width=160`;
-    el.thumbs.append(img);
-  }
+function addTextClip() {
+  const layer = activeLayer();
+  const duration = projectDuration() || 5;
+  const start = round(Math.min(state.playhead, Math.max(0, duration - 1)));
+  const clip = {
+    type: "text",
+    text: "テキスト",
+    start,
+    end: round(Math.min(start + 3, Math.max(start + 1, duration))),
+    fontSize: 48,
+    color: "white",
+    position: "bottom",
+    margin: 40,
+    borderWidth: 2,
+    borderColor: "black",
+    box: false,
+    boxOpacity: 0.5,
+    fadeIn: 0,
+    fadeOut: 0,
+  };
+  layer.clips.push(clip);
+  select(layer, clip);
+  render();
 }
 
-function buildRuler() {
-  el.ruler.replaceChildren();
-  const ticks = 6;
-  for (let i = 0; i <= ticks; i += 1) {
-    const t = (state.duration * i) / ticks;
-    const span = document.createElement("span");
-    span.textContent = fmt(t);
-    span.style.left = `${(i / ticks) * 100}%`;
-    el.ruler.append(span);
-  }
+function select(layer, clip) {
+  state.selected = layer && clip ? { layer, clip } : null;
+}
+
+function removeSelected() {
+  if (!state.selected) return;
+  const { layer, clip } = state.selected;
+  layer.clips.splice(layer.clips.indexOf(clip), 1);
+  state.selected = null;
+  render();
 }
 
 // ---- タイムライン描画 ----
 
-const pct = (t) => `${(t / Math.max(state.duration, 0.001)) * 100}%`;
-
-function render() {
-  renderClips();
-  renderFades();
-  renderPlayhead();
-  renderInspector();
-  el.clipCount.textContent = state.texts.length ? `（${state.texts.length}）` : "";
+function laneWidth() {
+  const lane = document.querySelector(".track-lane");
+  return lane ? lane.clientWidth : 0;
 }
 
-function renderClips() {
-  el.clips.replaceChildren();
-  state.texts.forEach((t, i) => {
-    const div = document.createElement("div");
-    div.className = `clip${state.selected === t.id ? " selected" : ""}`;
-    div.style.left = pct(t.start);
-    div.style.width = pct(t.end - t.start);
-    div.style.top = `${8 + (i % 3) * 30}px`;
-    div.textContent = t.text.split("\n")[0] || "(空)";
-    div.title = `${fmt(t.start)} 〜 ${fmt(t.end)}`;
-    div.dataset.id = t.id;
+const timeToX = (t, width, duration) => (duration > 0 ? (t / duration) * width : 0);
+const xToTime = (x, width, duration) => (width > 0 ? (x / width) * duration : 0);
 
-    for (const side of ["left", "right"]) {
-      const h = document.createElement("div");
-      h.className = `handle ${side}`;
-      h.dataset.side = side;
-      div.append(h);
+function renderTracks() {
+  const tracks = $("tracks");
+  const duration = projectDuration();
+  tracks.replaceChildren();
+
+  // 画面では上のレイヤー（後ろの要素）を上に出す
+  const ordered = [...state.project.layers].reverse();
+
+  for (const layer of ordered) {
+    const index = state.project.layers.indexOf(layer);
+    const lane = el("div", { className: "track-lane" });
+    lane.dataset.layer = String(index);
+
+    const head = el("div", { className: `track-head${layer === activeLayer() ? " active" : ""}` }, [
+      el("span", { className: "name", textContent: layer.name, title: "クリックで名前を変更" }),
+    ]);
+    head.querySelector(".name").addEventListener("click", () => {
+      const name = prompt("レイヤー名", layer.name);
+      if (name) {
+        layer.name = name;
+        render();
+      }
+    });
+
+    const up = el("button", { type: "button", textContent: "▲", title: "上のレイヤーと入れ替え" });
+    const down = el("button", { type: "button", textContent: "▼", title: "下のレイヤーと入れ替え" });
+    const del = el("button", { type: "button", textContent: "✕", title: "このレイヤーを削除" });
+    up.disabled = index === state.project.layers.length - 1;
+    down.disabled = index === 0;
+    up.addEventListener("click", () => swapLayer(index, index + 1));
+    down.addEventListener("click", () => swapLayer(index, index - 1));
+    del.addEventListener("click", () => {
+      if (state.project.layers.length === 1) return;
+      if (layer.clips.length && !confirm(`「${layer.name}」を中身ごと削除しますか？`)) return;
+      state.project.layers.splice(index, 1);
+      if (state.selected?.layer === layer) state.selected = null;
+      render();
+    });
+    head.append(up, down, del);
+
+    for (const clip of layer.clips) {
+      lane.append(buildClipNode(layer, clip, duration));
     }
 
-    div.addEventListener("pointerdown", (e) => startClipDrag(e, t));
-    el.clips.append(div);
+    lane.addEventListener("pointerdown", (ev) => {
+      if (ev.target !== lane) return;
+      state.activeLayer = layer;
+      seekTo(xToTime(ev.offsetX, lane.clientWidth, duration));
+      render();
+    });
+
+    tracks.append(el("div", { className: "track" }, [head, lane]));
+  }
+
+  tracks.append(el("div", { className: "playhead", id: "playhead" }));
+  // 位置決めはレーンが DOM に入って実寸が確定してから。先に計算すると幅がずれる。
+  layoutClips(duration);
+  renderRuler(duration);
+  updatePlayhead();
+}
+
+/** 各クリップを実際のレーン幅に合わせて配置する。 */
+function layoutClips(duration) {
+  const width = laneWidth();
+  if (width <= 0 || duration <= 0) return;
+  for (const node of document.querySelectorAll(".clip")) {
+    const clip = node.clipRef;
+    node.style.left = `${timeToX(clip.start, width, duration)}px`;
+    node.style.width = `${Math.max(14, timeToX(clipEnd(clip) - clip.start, width, duration))}px`;
+  }
+}
+
+function buildClipNode(layer, clip, duration) {
+  const label = clip.type === "video" ? clip.source.split("/").pop() : clip.text;
+  const node = el("div", {
+    className: `clip ${clip.type}${state.selected?.clip === clip ? " selected" : ""}`,
+    title: `${label}\n${fmt(clip.start)} 〜 ${fmt(clipEnd(clip))}`,
   });
+  node.clipRef = clip;
+
+  if (clip.type === "video") {
+    const thumb = el("img", { className: "thumb", alt: "" });
+    thumb.src = `/api/thumb?input=${encodeURIComponent(clip.source)}&time=${clip.in}&width=160`;
+    node.append(thumb);
+  }
+  node.append(el("span", { className: "label", textContent: label }));
+  node.append(el("div", { className: "handle left" }), el("div", { className: "handle right" }));
+
+  node.addEventListener("pointerdown", (ev) => startDrag(ev, layer, clip, duration));
+  return node;
 }
 
-function renderFades() {
-  const fi = Number(el.fadeIn.value) || 0;
-  const fo = Number(el.fadeOut.value) || 0;
-  el.fadeInRegion.hidden = fi <= 0;
-  el.fadeInRegion.style.width = pct(fi);
-  el.fadeOutRegion.hidden = fo <= 0;
-  el.fadeOutRegion.style.width = pct(fo);
+function swapLayer(a, b) {
+  const layers = state.project.layers;
+  [layers[a], layers[b]] = [layers[b], layers[a]];
+  render();
 }
 
-function renderPlayhead() {
-  el.playhead.style.left = pct(state.playhead);
-  el.playheadLabel.textContent = fmt(state.playhead);
+function renderRuler(duration) {
+  const ruler = $("ruler");
+  ruler.replaceChildren();
+  if (duration <= 0) return;
+  const width = laneWidth();
+  const steps = Math.min(10, Math.max(2, Math.round(duration)));
+  for (let i = 0; i <= steps; i += 1) {
+    const t = (duration * i) / steps;
+    const span = el("span", { textContent: fmt(t) });
+    span.style.left = `${timeToX(t, width, duration)}px`;
+    ruler.append(span);
+  }
 }
 
-// ---- タイムライン操作 ----
-
-const timeAt = (clientX) => {
-  const rect = el.timeline.getBoundingClientRect();
-  return clamp(((clientX - rect.left) / rect.width) * state.duration, 0, state.duration);
-};
-
-el.timeline.addEventListener("pointerdown", (e) => {
-  if (e.target.closest(".clip")) return;
-  seek(timeAt(e.clientX));
-});
-
-function seek(time) {
-  state.playhead = round(time);
-  if (!el.video.hidden) el.video.currentTime = state.playhead;
-  renderPlayhead();
-  schedulePreview();
+function updatePlayhead() {
+  const head = $("playhead");
+  if (!head) return;
+  const duration = projectDuration();
+  const width = laneWidth();
+  if (duration <= 0 || width <= 0) {
+    head.hidden = true;
+    return;
+  }
+  head.hidden = false;
+  head.style.left = `${LANE_LABEL_WIDTH + timeToX(state.playhead, width, duration)}px`;
+  $("playhead-label").textContent = fmt(state.playhead);
 }
 
-/** クリップの移動とリサイズ。掴んだ場所で挙動を切り替える。 */
-function startClipDrag(e, text) {
-  e.preventDefault();
-  select(text.id);
+// ---- クリップのドラッグ ----
 
-  const side = e.target.dataset.side;
-  const startX = e.clientX;
-  const origin = { start: text.start, end: text.end };
-  const perPx = state.duration / el.timeline.getBoundingClientRect().width;
-  const MIN = 0.2;
+function startDrag(ev, layer, clip, duration) {
+  ev.preventDefault();
+  ev.stopPropagation();
 
-  const onMove = (ev) => {
-    const delta = (ev.clientX - startX) * perPx;
-    if (side === "left") {
-      text.start = round(clamp(origin.start + delta, 0, origin.end - MIN));
-    } else if (side === "right") {
-      text.end = round(clamp(origin.end + delta, origin.start + MIN, state.duration));
+  // 再描画するとこのノードは作り直されるので、寸法は先に測っておく
+  const width = ev.currentTarget.parentElement.clientWidth;
+  const mode = ev.target.classList.contains("left")
+    ? "trim-start"
+    : ev.target.classList.contains("right")
+      ? "trim-end"
+      : "move";
+
+  select(layer, clip);
+  state.activeLayer = layer;
+  renderTracks();
+  renderInspector();
+
+  if (!(width > 0) || !(duration > 0)) return;
+
+  const startX = ev.clientX;
+  const origin = { ...clip };
+  const perPixel = duration / width;
+
+  const onMove = (e) => {
+    const delta = (e.clientX - startX) * perPixel;
+
+    if (mode === "move") {
+      clip.start = round(Math.max(0, origin.start + delta));
+      if (clip.type === "text") clip.end = round(clip.start + (origin.end - origin.start));
+    } else if (mode === "trim-end") {
+      if (clip.type === "video") {
+        const max = state.infoCache.get(clip.source)?.duration ?? Infinity;
+        clip.duration = round(Math.min(Math.max(0.1, origin.duration + delta), max - clip.in));
+      } else {
+        clip.end = round(Math.max(clip.start + 0.1, origin.end + delta));
+      }
+    } else if (clip.type === "video") {
+      // 左端は素材の頭出し位置ごと動かす（尻の位置は変えない）
+      const shift = Math.min(Math.max(delta, -origin.in), origin.duration - 0.1);
+      clip.in = round(origin.in + shift);
+      clip.start = round(Math.max(0, origin.start + shift));
+      clip.duration = round(origin.duration - shift);
     } else {
-      const span = origin.end - origin.start;
-      text.start = round(clamp(origin.start + delta, 0, state.duration - span));
-      text.end = round(text.start + span);
+      clip.start = round(Math.min(Math.max(0, origin.start + delta), origin.end - 0.1));
     }
-    renderClips();
-    renderInspectorTimes();
+
+    // 別のレーンの上ならそちらへ移す
+    const over = document.elementFromPoint(e.clientX, e.clientY)?.closest(".track-lane");
+    document.querySelectorAll(".track-lane").forEach((l) => l.classList.toggle("drop-target", l === over && mode === "move"));
+
+    renderTracks();
+    renderInspectorValues();
   };
 
-  const onUp = () => {
+  const onUp = (e) => {
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
+    document.querySelectorAll(".track-lane").forEach((l) => l.classList.remove("drop-target"));
+
+    if (mode === "move") {
+      const over = document.elementFromPoint(e.clientX, e.clientY)?.closest(".track-lane");
+      const targetIndex = over ? Number(over.dataset.layer) : -1;
+      const target = state.project.layers[targetIndex];
+      if (target && target !== layer) {
+        layer.clips.splice(layer.clips.indexOf(clip), 1);
+        target.clips.push(clip);
+        select(target, clip);
+      }
+    }
+    render();
     schedulePreview();
   };
 
@@ -244,256 +379,334 @@ function startClipDrag(e, text) {
   window.addEventListener("pointerup", onUp);
 }
 
-// ---- テキスト ----
-
-function addText() {
-  if (!state.input) return;
-  const start = round(clamp(state.playhead, 0, Math.max(0, state.duration - 1)));
-  const text = {
-    id: state.nextId++,
-    text: "テキスト",
-    start,
-    end: round(Math.min(start + 3, state.duration)),
-    fontSize: 48,
-    color: "#ffffff",
-    font: "",
-    position: "bottom",
-    margin: 40,
-    borderWidth: 2,
-    borderColor: "#000000",
-    box: false,
-    boxColor: "#000000",
-    boxOpacity: 0.5,
-    fadeIn: 0,
-    fadeOut: 0,
-  };
-  state.texts.push(text);
-  select(text.id);
-  render();
+function seekTo(t) {
+  state.playhead = round(Math.max(0, Math.min(t, Math.max(0, projectDuration() - 0.05))));
+  updatePlayhead();
   schedulePreview();
 }
 
-function select(id) {
-  state.selected = id;
-  renderClips();
-  renderInspector();
+// ---- インスペクタ ----
+
+function field(labelText, input) {
+  return el("label", { textContent: labelText }, [input]);
 }
 
-const field = (label, input) => `<label>${label}${input}</label>`;
-
-function renderInspector() {
-  const t = state.texts.find((x) => x.id === state.selected);
-  if (!t) {
-    el.inspector.innerHTML = '<p class="muted">タイムラインのテキストを選ぶか、「＋ テキスト」で追加してください。</p>';
-    return;
-  }
-
-  const positions = state.positions
-    .map((p) => `<option${p === t.position ? " selected" : ""}>${p}</option>`)
-    .join("");
-  const fonts = ['<option value="">自動（日本語対応）</option>']
-    .concat(state.fonts.map((f) => `<option${f === t.font ? " selected" : ""}>${f}</option>`))
-    .join("");
-
-  el.inspector.innerHTML = `
-    <div class="grid1">
-      ${field("本文", `<textarea data-k="text">${escapeHtml(t.text)}</textarea>`)}
-    </div>
-    <div class="grid2">
-      ${field("開始（秒）", `<input type="number" step="0.1" min="0" data-k="start" value="${t.start}">`)}
-      ${field("終了（秒）", `<input type="number" step="0.1" min="0" data-k="end" value="${t.end}">`)}
-      ${field("文字サイズ", `<input type="number" min="8" data-k="fontSize" value="${t.fontSize}">`)}
-      ${field("文字色", `<input type="color" data-k="color" value="${t.color}">`)}
-      ${field("位置", `<select data-k="position">${positions}</select>`)}
-      ${field("余白", `<input type="number" min="0" data-k="margin" value="${t.margin}">`)}
-      ${field("縁取り", `<input type="number" min="0" step="0.5" data-k="borderWidth" value="${t.borderWidth}">`)}
-      ${field("縁の色", `<input type="color" data-k="borderColor" value="${t.borderColor}">`)}
-      ${field("出現（秒）", `<input type="number" min="0" step="0.1" data-k="fadeIn" value="${t.fadeIn}">`)}
-      ${field("消失（秒）", `<input type="number" min="0" step="0.1" data-k="fadeOut" value="${t.fadeOut}">`)}
-      <label class="check full"><input type="checkbox" data-k="box"${t.box ? " checked" : ""}>背景に帯を敷く</label>
-      ${field("帯の色", `<input type="color" data-k="boxColor" value="${t.boxColor}">`)}
-      ${field("帯の濃さ", `<input type="number" min="0" max="1" step="0.1" data-k="boxOpacity" value="${t.boxOpacity}">`)}
-      <label class="full">フォント<select data-k="font">${fonts}</select></label>
-    </div>
-    <div class="row">
-      <button class="ghost" type="button" data-act="seek">開始位置へ</button>
-      <button class="ghost danger" type="button" data-act="delete">削除</button>
-    </div>`;
-
-  el.inspector.querySelectorAll("[data-k]").forEach((input) => {
-    input.addEventListener("input", () => {
-      const key = input.dataset.k;
-      t[key] = input.type === "checkbox" ? input.checked : input.type === "number" ? Number(input.value) : input.value;
-      renderClips();
-      renderFades();
-      schedulePreview();
-    });
+/**
+ * 数値入力。auto: true にすると空欄を「自動」として扱い、キー自体を消す。
+ * 未指定の枠サイズに 0 が入って書き出しが落ちるのを防ぐため。
+ */
+function numberInput(clip, key, opts = {}) {
+  const { auto = false, ...attrs } = opts;
+  const input = el("input", {
+    type: "number",
+    value: clip[key] ?? (auto ? "" : 0),
+    step: attrs.step ?? "0.1",
+    placeholder: auto ? "自動" : "",
+    ...attrs,
   });
-
-  el.inspector.querySelector('[data-act="seek"]').addEventListener("click", () => seek(t.start));
-  el.inspector.querySelector('[data-act="delete"]').addEventListener("click", () => {
-    state.texts = state.texts.filter((x) => x.id !== t.id);
-    state.selected = null;
+  input.dataset.key = key;
+  input.addEventListener("change", () => {
+    if (auto && input.value === "") delete clip[key];
+    else clip[key] = Number(input.value);
     render();
     schedulePreview();
   });
+  return input;
 }
 
-/** ドラッグ中は入れ替えず、数値だけ書き戻す（フォーカスを奪わないため）。 */
-function renderInspectorTimes() {
-  const t = state.texts.find((x) => x.id === state.selected);
-  if (!t) return;
-  const start = el.inspector.querySelector('[data-k="start"]');
-  const end = el.inspector.querySelector('[data-k="end"]');
-  if (start) start.value = t.start;
-  if (end) end.value = t.end;
+function textInput(clip, key) {
+  const input = el("input", { type: "text", value: clip[key] ?? "" });
+  input.dataset.key = key;
+  input.addEventListener("change", () => {
+    clip[key] = input.value;
+    render();
+    schedulePreview();
+  });
+  return input;
 }
 
-const escapeHtml = (s) =>
-  s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+function selectInput(clip, key, options) {
+  const input = el(
+    "select",
+    {},
+    options.map((o) => el("option", { value: o, textContent: o, selected: clip[key] === o }))
+  );
+  input.addEventListener("change", () => {
+    clip[key] = input.value;
+    render();
+    schedulePreview();
+  });
+  return input;
+}
+
+function checkInput(clip, key, labelText) {
+  const input = el("input", { type: "checkbox", checked: Boolean(clip[key]) });
+  input.addEventListener("change", () => {
+    clip[key] = input.checked;
+    render();
+    schedulePreview();
+  });
+  return el("label", { className: "check" }, [input, labelText]);
+}
+
+function renderInspector() {
+  const box = $("inspector");
+  box.replaceChildren();
+  if (!state.selected) {
+    box.append(el("p", { className: "muted", textContent: "タイムラインのクリップを選んでください。" }));
+    return;
+  }
+
+  const { clip } = state.selected;
+  const grid = el("div", { className: "grid2" });
+
+  if (clip.type === "video") {
+    const info = state.infoCache.get(clip.source);
+    grid.append(
+      el("p", { className: "muted full", textContent: `${clip.source}${info ? `（${info.width}x${info.height} / ${info.duration}s）` : ""}` }),
+      field("開始位置（秒）", numberInput(clip, "start")),
+      field("素材の頭出し in（秒）", numberInput(clip, "in")),
+      field("長さ（秒）", numberInput(clip, "duration")),
+      field("収め方 fit", selectInput(clip, "fit", state.fitModes)),
+      field("X", numberInput(clip, "x", { step: "1", auto: true })),
+      field("Y", numberInput(clip, "y", { step: "1", auto: true })),
+      field("枠の幅", numberInput(clip, "width", { step: "2", auto: true })),
+      field("枠の高さ", numberInput(clip, "height", { step: "2", auto: true })),
+      field("不透明度 0〜1", numberInput(clip, "opacity", { step: "0.05", min: "0.05", max: "1" })),
+      field("音量", numberInput(clip, "volume", { step: "0.1", min: "0" })),
+      field("フェードイン", numberInput(clip, "fadeIn")),
+      field("フェードアウト", numberInput(clip, "fadeOut")),
+      checkInput(clip, "mute", "音を使わない")
+    );
+  } else {
+    const textarea = el("textarea", { value: clip.text });
+    textarea.addEventListener("change", () => {
+      clip.text = textarea.value;
+      render();
+      schedulePreview();
+    });
+    grid.append(
+      el("label", { className: "full", textContent: "本文" }, [textarea]),
+      field("開始（秒）", numberInput(clip, "start")),
+      field("終了（秒）", numberInput(clip, "end")),
+      field("文字サイズ", numberInput(clip, "fontSize", { step: "1" })),
+      field("色", textInput(clip, "color")),
+      field("位置", selectInput(clip, "position", state.positions)),
+      field("余白", numberInput(clip, "margin", { step: "1" })),
+      field("縁取りの太さ", numberInput(clip, "borderWidth", { step: "1" })),
+      field("縁取りの色", textInput(clip, "borderColor")),
+      field("フェードイン", numberInput(clip, "fadeIn")),
+      field("フェードアウト", numberInput(clip, "fadeOut")),
+      checkInput(clip, "box", "背景に帯を敷く"),
+      field("帯の濃さ 0〜1", numberInput(clip, "boxOpacity", { step: "0.05", min: "0", max: "1" }))
+    );
+  }
+
+  const remove = el("button", { className: "danger", type: "button", textContent: "このクリップを削除" });
+  remove.addEventListener("click", () => {
+    removeSelected();
+    schedulePreview();
+  });
+
+  box.append(grid, el("div", { className: "row" }, [remove]));
+}
+
+/** ドラッグ中は作り直さず値だけ差し替える（入力欄のフォーカスを保つため）。 */
+function renderInspectorValues() {
+  if (!state.selected) return;
+  const { clip } = state.selected;
+  for (const input of $("inspector").querySelectorAll("input[data-key]")) {
+    const key = input.dataset.key;
+    if (key in clip && document.activeElement !== input) input.value = clip[key];
+  }
+}
 
 // ---- プレビュー ----
 
-function editPayload() {
-  return {
-    input: state.input,
-    texts: state.texts.map((t) => ({
-      text: t.text,
-      start: t.start,
-      end: t.end,
-      fontSize: t.fontSize,
-      color: t.color,
-      font: t.font || undefined,
-      position: t.position,
-      margin: t.margin,
-      borderWidth: t.borderWidth,
-      borderColor: t.borderColor,
-      box: t.box,
-      boxColor: t.boxColor,
-      boxOpacity: t.boxOpacity,
-      fadeIn: t.fadeIn,
-      fadeOut: t.fadeOut,
-    })),
-    fadeIn: Number(el.fadeIn.value) || 0,
-    fadeOut: Number(el.fadeOut.value) || 0,
-    fadeColor: el.fadeColor.value || "black",
-    audioFade: el.audioFade.checked,
-  };
-}
-
 let previewTimer = null;
-let previewUrl = null;
-let previewSeq = 0;
+let previewToken = 0;
 
 function schedulePreview() {
-  if (!el.previewToggle.checked) return;
+  if (state.mode !== "preview") return;
   clearTimeout(previewTimer);
-  previewTimer = setTimeout(updatePreview, 250);
+  previewTimer = setTimeout(updatePreview, 350);
 }
 
 async function updatePreview() {
-  if (!state.input || !el.previewToggle.checked) return;
-  const seq = ++previewSeq;
-  el.previewStatus.textContent = "描画中…";
+  if (state.mode !== "preview" || allClips().length === 0) return;
+  if (!allClips().some((c) => c.type === "video")) return;
+
+  const token = ++previewToken;
+  const status = $("preview-status");
+  status.textContent = "合成中…";
   try {
-    const res = await api("/api/preview", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...editPayload(), time: state.playhead, width: 960 }),
+    const res = await postJson("/api/preview", {
+      project: buildProject(),
+      time: state.playhead,
+      width: 960,
     });
     const blob = await res.blob();
-    if (seq !== previewSeq) return; // 追い越された結果は捨てる
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    previewUrl = URL.createObjectURL(blob);
-    el.preview.src = previewUrl;
-    el.preview.hidden = false;
-    el.previewStatus.textContent = `${fmt(state.playhead)} の仕上がり`;
+    if (token !== previewToken) return; // 新しい要求に追い越されたら捨てる
+    const img = $("preview");
+    if (img.src.startsWith("blob:")) URL.revokeObjectURL(img.src);
+    img.src = URL.createObjectURL(blob);
+    img.hidden = false;
+    $("viewer-empty").hidden = true;
+    status.textContent = "";
   } catch (err) {
-    if (seq === previewSeq) el.previewStatus.textContent = err.message;
+    if (token === previewToken) status.textContent = err.message;
   }
 }
 
-function setPreviewMode(on) {
-  el.previewBadge.hidden = !on;
-  el.video.style.visibility = on ? "hidden" : "visible";
-  if (on) updatePreview();
-  else {
-    el.preview.hidden = true;
-    el.previewStatus.textContent = "";
-  }
+function setMode(mode) {
+  state.mode = mode;
+  $("mode-preview").classList.toggle("active", mode === "preview");
+  $("mode-result").classList.toggle("active", mode === "result");
+  $("preview").hidden = mode !== "preview" || !$("preview").src;
+  $("result-video").hidden = mode !== "result";
+  if (mode === "preview") schedulePreview();
 }
 
 // ---- 書き出し ----
 
-/** サーバー（MCP と共通）のメッセージは API 前提の言い回しなので、UI の言葉に置き換える。 */
-function humanize(message) {
-  return message
-    .replace("overwrite: true を指定してください", "「既存ファイルを上書きする」にチェックを入れてください")
-    .replace("input と output が同じファイルです", "出力ファイル名を入力と別の名前にしてください");
-}
-
-async function doRender() {
-  if (!state.input) return;
-  el.render.disabled = true;
-  el.renderStatus.className = "status";
-  el.renderStatus.textContent = "書き出し中…（動画の長さによっては時間がかかります）";
+async function renderProject() {
+  const status = $("render-status");
+  status.className = "status";
+  status.textContent = "書き出し中…（長い動画では時間がかかります）";
+  $("render").disabled = true;
   try {
-    const res = await api("/api/render", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        ...editPayload(),
-        output: el.output.value,
-        crf: Number(el.crf.value),
-        preset: el.preset.value,
-        overwrite: el.overwrite.checked,
-      }),
+    const res = await postJson("/api/render", {
+      project: buildProject(),
+      output: $("output").value,
+      crf: Number($("crf").value),
+      preset: $("preset").value,
+      overwrite: $("overwrite").checked,
     });
     const result = await res.json();
-    el.renderStatus.className = "status ok";
-    el.renderStatus.textContent = `完了: ${result.output}（${fmt(result.duration)}）`;
-    addFileOption(result.output);
+    status.className = "status ok";
+    status.textContent = `完成: ${result.output}（${result.duration}s / ${result.resolution}）`;
+
+    const video = $("result-video");
+    video.src = `/api/video?input=${encodeURIComponent(result.output)}`;
+    $("mode-result").disabled = false;
+    setMode("result");
+    await loadSources();
   } catch (err) {
-    el.renderStatus.className = "status error";
-    el.renderStatus.textContent = humanize(err.message);
+    status.className = "status error";
+    status.textContent = err.message;
   } finally {
-    el.render.disabled = false;
+    $("render").disabled = false;
   }
 }
 
-function addFileOption(p) {
-  if ([...el.fileSelect.options].some((o) => o.value === p)) return;
-  const opt = document.createElement("option");
-  opt.value = p;
-  opt.textContent = p;
-  el.fileSelect.append(opt);
+// ---- 画面全体 ----
+
+function render() {
+  renderTracks();
+  renderInspector();
+  const d = projectDuration();
+  $("duration-label").textContent = d ? `全体 ${fmt(d)}` : "";
+  const p = state.project;
+  $("project-info").textContent = p.width ? `${p.width}x${p.height} / ${p.fps ?? "-"}fps` : "";
 }
 
-// ---- イベント ----
+function syncOutputInputs() {
+  $("width").value = state.project.width ?? "";
+  $("height").value = state.project.height ?? "";
+  $("fps").value = state.project.fps ?? "";
+}
 
-el.fileSelect.addEventListener("change", (e) => {
-  if (e.target.value) loadVideo(e.target.value).catch((err) => (el.mediaInfo.textContent = err.message));
-});
-el.video.addEventListener("timeupdate", () => {
-  if (el.previewToggle.checked) return;
-  state.playhead = round(el.video.currentTime);
-  renderPlayhead();
-});
-el.addText.addEventListener("click", addText);
-el.previewToggle.addEventListener("change", (e) => setPreviewMode(e.target.checked));
-el.previewRefresh.addEventListener("click", () => {
-  el.previewToggle.checked = true;
-  setPreviewMode(true);
-});
-for (const input of [el.fadeIn, el.fadeOut, el.fadeColor]) {
-  input.addEventListener("input", () => {
-    renderFades();
-    schedulePreview();
+async function loadSources() {
+  const data = await (await api("/api/state")).json();
+  state.sources = data.files;
+  state.positions = data.positions;
+  state.fitModes = data.fitModes;
+  $("workspace").textContent = data.workspace;
+  $("workspace").title = data.workspace;
+  $("source-select").replaceChildren(
+    el("option", { value: "", textContent: "素材を選ぶ…" }),
+    ...data.files.map((f) => el("option", { value: f.path, textContent: f.path }))
+  );
+}
+
+function bindOutputInputs() {
+  for (const key of ["width", "height", "fps"]) {
+    $(key).addEventListener("change", () => {
+      state.project[key] = $(key).value ? Number($(key).value) : null;
+      render();
+      schedulePreview();
+    });
+  }
+  for (const key of ["background"]) {
+    $(key).addEventListener("change", () => {
+      state.project[key] = $(key).value;
+      schedulePreview();
+    });
+  }
+  for (const [key, id] of [["fadeIn", "fade-in"], ["fadeOut", "fade-out"]]) {
+    $(id).addEventListener("change", () => {
+      state.project[key] = Number($(id).value);
+      schedulePreview();
+    });
+  }
+}
+
+function bindShortcuts() {
+  window.addEventListener("keydown", (ev) => {
+    const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(ev.target.tagName);
+    if (typing) return;
+    if (ev.key === "Delete" || ev.key === "Backspace") {
+      ev.preventDefault();
+      removeSelected();
+      schedulePreview();
+    }
+    if (ev.key === "ArrowRight") seekTo(state.playhead + (ev.shiftKey ? 1 : 0.1));
+    if (ev.key === "ArrowLeft") seekTo(state.playhead - (ev.shiftKey ? 1 : 0.1));
   });
 }
-el.render.addEventListener("click", doRender);
-window.addEventListener("resize", render);
 
-boot().catch((err) => {
-  el.viewerEmpty.textContent = err.message;
-});
+async function main() {
+  await loadSources();
+  bindOutputInputs();
+  bindShortcuts();
+
+  $("add-video").addEventListener("click", async () => {
+    const source = $("source-select").value;
+    if (!source) {
+      $("preview-status").textContent = "先に素材を選んでください";
+      return;
+    }
+    await addVideoClip(source);
+    schedulePreview();
+  });
+
+  $("add-text").addEventListener("click", () => {
+    if (!allClips().some((c) => c.type === "video")) {
+      $("preview-status").textContent = "先に動画を1つ置いてください";
+      return;
+    }
+    addTextClip();
+    schedulePreview();
+  });
+
+  $("add-layer").addEventListener("click", () => {
+    const added = { name: `レイヤー${state.project.layers.length + 1}`, clips: [] };
+    state.project.layers.push(added);
+    state.activeLayer = added;
+    render();
+  });
+
+  $("copy-json").addEventListener("click", async () => {
+    await navigator.clipboard.writeText(JSON.stringify(buildProject(), null, 2));
+    $("preview-status").textContent = "プロジェクトJSONをコピーしました";
+  });
+
+  $("mode-preview").addEventListener("click", () => setMode("preview"));
+  $("mode-result").addEventListener("click", () => setMode("result"));
+  $("render").addEventListener("click", renderProject);
+
+  window.addEventListener("resize", () => render());
+  render();
+}
+
+main();

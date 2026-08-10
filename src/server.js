@@ -9,10 +9,12 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { renderEdit, renderPreviewFrame } from "./edit.js";
+import { renderProject, renderProjectFrame } from "./compose.js";
+import { renderPreviewFrame } from "./edit.js";
 import { probe } from "./ffmpeg.js";
 import { listFontFiles, resolveFont } from "./fonts.js";
 import { POSITION_NAMES } from "./filters.js";
+import { FIT_MODES } from "./project.js";
 import { WORKSPACE, resolveInput, toRelative } from "./workspace.js";
 
 const PUBLIC_DIR = fileURLToPath(new URL("../public/", import.meta.url));
@@ -134,6 +136,7 @@ async function handle(req, res, url) {
       workspace: WORKSPACE,
       files: findMedia(),
       positions: POSITION_NAMES,
+      fitModes: FIT_MODES,
       defaultFont: path.basename(resolveFont()),
       fonts: listFontFiles().map((f) => path.basename(f)),
     });
@@ -161,16 +164,16 @@ async function handle(req, res, url) {
     return;
   }
 
-  // 編集内容を反映した1フレーム。書き出さずに仕上がりを見るためのもの。
+  // 合成結果の1フレーム。書き出さずに仕上がりを見るためのもの。
   if (req.method === "POST" && url.pathname === "/api/preview") {
-    const { jpeg } = await renderPreviewFrame(await readBody(req));
+    const { project, time, width } = await readBody(req);
+    const { jpeg } = await renderProjectFrame({ project, time, width });
     sendBuffer(res, jpeg, "image/jpeg", { "Cache-Control": "no-store" });
     return;
   }
 
   if (req.method === "POST" && url.pathname === "/api/render") {
-    const result = await renderEdit(await readBody(req));
-    sendJson(res, 200, result);
+    sendJson(res, 200, await renderProject(await readBody(req)));
     return;
   }
 

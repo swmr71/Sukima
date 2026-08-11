@@ -16,7 +16,7 @@ import { listFontFiles, resolveFont } from "./fonts.js";
 import { POSITION_NAMES } from "./filters.js";
 import { FIT_MODES } from "./project.js";
 import { DEFAULT_PROJECT, deleteProject, listProjects, readProject, watchProjects, writeProject } from "./store.js";
-import { getWorkspace, listFolders, listRoots, resolveInput, setWorkspace, toRelative } from "./workspace.js";
+import { getWorkspace, listFolders, listRoots, resolveInput, setWorkspace, toRelative, watchWorkspace } from "./workspace.js";
 
 const PUBLIC_DIR = fileURLToPath(new URL("../public/", import.meta.url));
 const MEDIA_EXT = new Set([".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"]);
@@ -273,6 +273,7 @@ const port = Number(process.env.SUKIMA_PORT || 5173);
 const host = process.env.SUKIMA_HOST || "127.0.0.1";
 
 let stopWatching = null;
+let stopWatchingWorkspace = null;
 
 /** ワークスペースが変わったら、監視対象のフォルダも張り替える。 */
 function rewatch() {
@@ -283,12 +284,19 @@ function rewatch() {
 server.listen(port, host, () => {
   // ファイル監視はサーバーが立ってから。MCP 側の保存もここで拾う。
   rewatch();
+  // AI が set_workspace で移ったときも、見張る先を移して画面に知らせる。
+  // これが無いと、AI は別のフォルダに書いているのに UI は元のフォルダを見続ける。
+  stopWatchingWorkspace = watchWorkspace((workspace) => {
+    rewatch();
+    broadcast("workspace", { workspace });
+  });
   console.log(`Sukima UI: http://${host}:${port}`);
   console.log(`ワークスペース: ${getWorkspace()}`);
 });
 
 server.on("close", () => {
   stopWatching?.();
+  stopWatchingWorkspace?.();
   for (const res of clients) res.end();
   clients.clear();
 });

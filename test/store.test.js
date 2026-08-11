@@ -7,6 +7,7 @@ import { after, test } from "node:test";
 
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "sukima-store-test-"));
 process.env.SUKIMA_WORKSPACE = workspace;
+process.env.SUKIMA_STATE_DIR = path.join(workspace, ".state"); // 実際の ~/.sukima を汚さない
 
 const store = await import("../src/store.js");
 

@@ -30,7 +30,7 @@ before(async () => {
     new StdioClientTransport({
       command: process.execPath,
       args: [serverPath],
-      env: { ...process.env, SUKIMA_WORKSPACE: workspace },
+      env: { ...process.env, SUKIMA_WORKSPACE: workspace, SUKIMA_STATE_DIR: path.join(workspace, ".state") },
     })
   );
 });

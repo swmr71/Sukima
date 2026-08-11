@@ -93,6 +93,40 @@ test("SUKIMA_WORKSPACE は ; 区切りで複数指定できる", async () => {
   assert.deepEqual(JSON.parse(out), [allowed, outside]);
 });
 
+test("別プロセスの移動に追随する", async () => {
+  // AI（MCP）がサブフォルダへ移ると、UI 側のプロセスもそこを見るようになる。
+  // これが無いと UI は元のフォルダの .sukima を見張り続け、AI の編集が画面に出ない。
+  const { execFileSync } = await import("node:child_process");
+  const script = `
+    const ws = await import(${JSON.stringify(new URL("../src/workspace.js", import.meta.url).href)});
+    ws.setWorkspace(process.argv[1]);
+  `;
+  execFileSync(process.execPath, ["--input-type=module", "-e", script, inner], {
+    env: { ...process.env, SUKIMA_WORKSPACE: allowed },
+    encoding: "utf8",
+  });
+  assert.equal(ws.getWorkspace(), inner);
+
+  ws.setWorkspace(allowed);
+});
+
+test("起動時の許可フォルダの外へは引きずられない", async () => {
+  // 別プロセスが outside（人が開放済み）へ移っても、
+  // SUKIMA_WORKSPACE が allowed だけのプロセスは付いていかない。
+  const { execFileSync } = await import("node:child_process");
+  const script = `
+    const ws = await import(${JSON.stringify(new URL("../src/workspace.js", import.meta.url).href)});
+    ws.setWorkspace(process.argv[1]);
+  `;
+  execFileSync(process.execPath, ["--input-type=module", "-e", script, outside], {
+    env: { ...process.env, SUKIMA_WORKSPACE: `${allowed};${outside}` },
+    encoding: "utf8",
+  });
+  assert.equal(ws.getWorkspace(), allowed);
+
+  ws.setWorkspace(allowed);
+});
+
 test("サブフォルダを一覧できる", () => {
   const result = ws.listFolders(allowed);
   assert.deepEqual(result.folders.map((f) => f.name), ["中"]);

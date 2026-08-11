@@ -7,6 +7,7 @@ import { after, before, test } from "node:test";
 
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "sukima-server-"));
 process.env.SUKIMA_WORKSPACE = workspace;
+process.env.SUKIMA_STATE_DIR = path.join(workspace, ".state"); // 実際の ~/.sukima を汚さない
 process.env.SUKIMA_PORT = "0"; // 空きポートを OS に選ばせる
 
 const { ffmpeg } = await import("../src/ffmpeg.js");
@@ -171,4 +172,42 @@ test("プロジェクトを削除できる", async () => {
   await post("/api/project", { name: "消す対象", project: { layers: [] } });
   const res = await fetch(`${base}/api/project?name=消す対象`, { method: "DELETE" });
   assert.equal((await res.json()).deleted, true);
+});
+
+// ワークスペースを動かすので、これ以降にテストを足さない
+test("AI が作業フォルダを移すとブラウザに伝わる", async () => {
+  const sub = path.join(workspace, "サブ");
+  fs.mkdirSync(sub, { recursive: true });
+
+  const res = await fetch(`${base}/api/events`);
+  const reader = res.body.getReader();
+  await reader.read(); // 最初の retry 行
+
+  // MCP サーバー（別プロセス）が set_workspace した想定
+  const { execFileSync } = await import("node:child_process");
+  const script = `
+    const ws = await import(${JSON.stringify(new URL("../src/workspace.js", import.meta.url).href)});
+    ws.setWorkspace(process.argv[1]);
+  `;
+  setTimeout(() => {
+    execFileSync(process.execPath, ["--input-type=module", "-e", script, sub], { env: process.env });
+  }, 100);
+
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    if (buffer.includes("event: workspace")) break;
+  }
+  await reader.cancel();
+
+  assert.match(buffer, /event: workspace/);
+  assert.match(buffer, /サブ/);
+
+  // 見張る先も移っているので、移動後のフォルダへの保存が届く
+  const state = await (await fetch(`${base}/api/state`)).json();
+  assert.equal(state.workspace, sub);
 });

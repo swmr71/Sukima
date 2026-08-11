@@ -651,28 +651,35 @@ async function openFolderDialog() {
   $("folder-dialog").showModal();
 }
 
+/**
+ * フォルダが変われば素材もプロジェクトも別物になるので、丸ごと読み直す。
+ * 人が選んだときと、AI が set_workspace で移ったときの両方から呼ばれる。
+ */
+async function adoptWorkspace(workspace) {
+  $("workspace").textContent = workspace;
+  $("workspace").title = workspace;
+
+  await loadSources();
+  await refreshProjectList();
+  if (!(await loadProject().catch(() => false))) {
+    state.project = { width: null, height: null, fps: null, background: "black", fadeIn: 0, fadeOut: 0, layers: [{ name: "レイヤー1", clips: [] }] };
+    state.selected = null;
+    state.activeLayer = null;
+    state.infoCache.clear();
+    lastSavedJson = null;
+    syncOutputInputs();
+    render();
+    $("preview").hidden = true;
+    $("viewer-empty").hidden = false;
+  }
+}
+
 async function applyFolder() {
   const target = $("folder-input").value.trim() || browsing;
   try {
     const data = await (await postJson("/api/workspace", { path: target })).json();
     $("folder-dialog").close();
-    $("workspace").textContent = data.workspace;
-    $("workspace").title = data.workspace;
-
-    // フォルダが変われば素材もプロジェクトも別物になるので、丸ごと読み直す
-    await loadSources();
-    await refreshProjectList();
-    if (!(await loadProject().catch(() => false))) {
-      state.project = { width: null, height: null, fps: null, background: "black", fadeIn: 0, fadeOut: 0, layers: [{ name: "レイヤー1", clips: [] }] };
-      state.selected = null;
-      state.activeLayer = null;
-      state.infoCache.clear();
-      lastSavedJson = null;
-      syncOutputInputs();
-      render();
-      $("preview").hidden = true;
-      $("viewer-empty").hidden = false;
-    }
+    await adoptWorkspace(data.workspace);
     // 保存表示はすぐ自動保存に上書きされるので、お知らせ欄の方に出す
     $("preview-status").textContent = `作業フォルダを ${data.workspace} にしました`;
   } catch (err) {
@@ -775,6 +782,14 @@ function connectEvents() {
     $("tracks").classList.add("synced");
     schedulePreview();
     refreshProjectList();
+  });
+
+  // AI が作業フォルダを移したら、画面も一緒に移る（追いかけないと編集が見えなくなる）
+  source.addEventListener("workspace", async (ev) => {
+    const { workspace } = JSON.parse(ev.data);
+    if ($("workspace").textContent === workspace) return;
+    await adoptWorkspace(workspace);
+    $("preview-status").textContent = `AI が作業フォルダを ${workspace} にしました`;
   });
 }
 

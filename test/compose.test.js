@@ -7,6 +7,7 @@ import { after, before, test } from "node:test";
 
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "sukima-compose-test-"));
 process.env.SUKIMA_WORKSPACE = workspace;
+process.env.SUKIMA_STATE_DIR = path.join(workspace, ".state"); // 実際の ~/.sukima を汚さない
 
 const { ffmpeg, probe } = await import("../src/ffmpeg.js");
 const { normalizeProject } = await import("../src/project.js");

@@ -13,6 +13,11 @@ import path from "node:path";
  *
  * 「人が明示的に選んだ場所だけを AI に開放する」ための仕切りなので、
  * MCP からの切り替えでは roots を増やさない。
+ *
+ * いまどこを見ているかは MCP サーバーと Web UI で共有する。
+ * 別々に持つと、AI がサブフォルダへ移った途端に UI が別のフォルダを見張り続け、
+ * AI の編集が画面に出てこなくなる。ただし追随するのは起動時の許可フォルダの中だけで、
+ * 前回の残りに引きずられて見当違いのフォルダへ飛ぶことはない。
  */
 
 function parseRoots(value) {
@@ -32,10 +37,11 @@ let current = envRoots[0];
  * MCP サーバーと Web UI は別プロセスなので、メモリに持つと片方にしか伝わらない。
  * ホーム直下のファイルに残して、どちらのプロセスからも同じ許可リストが見えるようにする。
  */
-const GRANTED_FILE = path.join(
-  process.env.SUKIMA_STATE_DIR || path.join(os.homedir(), ".sukima"),
-  "granted-folders.json"
-);
+const STATE_DIR = process.env.SUKIMA_STATE_DIR || path.join(os.homedir(), ".sukima");
+const GRANTED_FILE = path.join(STATE_DIR, "granted-folders.json");
+
+/** いま見ているフォルダ。プロセスをまたいで共有する（→ AI の移動に UI が追随する）。 */
+const CURRENT_FILE = path.join(STATE_DIR, "current-workspace.json");
 
 let grantedCache = { mtimeMs: -1, folders: [] };
 
@@ -65,7 +71,51 @@ function grantFolder(abs) {
   grantedCache = { mtimeMs: fs.statSync(GRANTED_FILE).mtimeMs, folders };
 }
 
-export const getWorkspace = () => current;
+let sharedCache = { mtimeMs: -1, workspace: null };
+
+function readShared() {
+  let stat;
+  try {
+    stat = fs.statSync(CURRENT_FILE);
+  } catch {
+    return null;
+  }
+  if (stat.mtimeMs !== sharedCache.mtimeMs) {
+    let workspace = null;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(CURRENT_FILE, "utf8"));
+      if (typeof parsed?.workspace === "string" && parsed.workspace.trim()) {
+        workspace = path.resolve(parsed.workspace);
+      }
+    } catch {
+      workspace = null;
+    }
+    sharedCache = { mtimeMs: stat.mtimeMs, workspace };
+  }
+  return sharedCache.workspace;
+}
+
+function writeShared(abs) {
+  try {
+    fs.mkdirSync(STATE_DIR, { recursive: true });
+    fs.writeFileSync(CURRENT_FILE, JSON.stringify({ workspace: abs }, null, 2), "utf8");
+    sharedCache = { mtimeMs: fs.statSync(CURRENT_FILE).mtimeMs, workspace: abs };
+  } catch {
+    // 共有できなくても、このプロセスの中では動き続けてよい
+  }
+}
+
+/**
+ * いまのワークスペース。
+ * 他のプロセスが移動していれば、起動時の許可フォルダの中である限りそれに合わせる。
+ */
+export function getWorkspace() {
+  const shared = readShared();
+  if (shared && shared !== current && isInsideEnvRoots(shared) && isDirectory(shared)) {
+    current = shared;
+  }
+  return current;
+}
 
 /** 起動時に許可されたフォルダ ＋ 人がこれまでに選んだフォルダ。 */
 export const listRoots = () => [...new Set([...envRoots, ...readGranted()])];
@@ -74,6 +124,43 @@ export const listRoots = () => [...new Set([...envRoots, ...readGranted()])];
 function isInside(base, abs) {
   const rel = path.relative(base, abs);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/**
+ * 他プロセスの移動に付いていってよい範囲。
+ * granted まで含めると、無関係な前回の作業フォルダに引っ張られることがあるので
+ * 起動時に渡された SUKIMA_WORKSPACE の中だけに絞る。
+ */
+const isInsideEnvRoots = (abs) => envRoots.some((root) => isInside(root, abs));
+
+const isDirectory = (abs) => {
+  try {
+    return fs.statSync(abs).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * 共有されたワークスペースの変更を監視する（Web UI が張り替えに使う）。
+ * 呼び出し側には「変わった後のフォルダ」を渡す。
+ */
+export function watchWorkspace(onChange, { debounceMs = 120 } = {}) {
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  let timer = null;
+  const watcher = fs.watch(STATE_DIR, (_event, filename) => {
+    if (filename && filename !== path.basename(CURRENT_FILE)) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      const before = current;
+      const after = getWorkspace();
+      if (after !== before) onChange(after);
+    }, debounceMs);
+  });
+  return () => {
+    clearTimeout(timer);
+    watcher.close();
+  };
 }
 
 /** 許可フォルダのどれかの中か。 */
@@ -86,7 +173,7 @@ export const isAllowed = (abs) => listRoots().some((root) => isInside(root, path
 export function setWorkspace(dir, { trusted = false } = {}) {
   if (typeof dir !== "string" || dir.trim() === "") throw new Error("フォルダのパスが空です");
   // 相対パスは「いまのワークスペースから見て」解釈する（プロセスの cwd ではない）
-  const abs = path.resolve(current, dir);
+  const abs = path.resolve(getWorkspace(), dir);
 
   if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) {
     throw new Error(`フォルダが見つかりません: ${dir}`);
@@ -103,6 +190,7 @@ export function setWorkspace(dir, { trusted = false } = {}) {
   }
 
   current = abs;
+  writeShared(abs); // もう一方のプロセス（UI / MCP）にも移動を伝える
   return current;
 }
 
@@ -111,11 +199,12 @@ export function resolveInWorkspace(p, { label = "path" } = {}) {
   if (typeof p !== "string" || p.trim() === "") {
     throw new Error(`${label} が空です`);
   }
-  const abs = path.resolve(current, p);
-  if (!isInside(current, abs)) {
+  const workspace = getWorkspace();
+  const abs = path.resolve(workspace, p);
+  if (!isInside(workspace, abs)) {
     throw new Error(
       `${label} がワークスペースの外を指しています: ${p}\n` +
-        `ワークスペース: ${current}（set_workspace か Web UI で切り替えられます）`
+        `ワークスペース: ${workspace}（set_workspace か Web UI で切り替えられます）`
     );
   }
   return abs;
@@ -142,7 +231,7 @@ export function resolveOutput(p, { overwrite = false } = {}) {
 
 /** 表示用にワークスペース相対パスへ戻す。 */
 export function toRelative(abs) {
-  const rel = path.relative(current, abs);
+  const rel = path.relative(getWorkspace(), abs);
   return rel === "" ? "." : rel.split(path.sep).join("/");
 }
 

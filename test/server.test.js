@@ -182,6 +182,32 @@ test("MCP 側の保存が SSE でブラウザに届く", async () => {
   assert.match(buffer, /同期テスト/);
 });
 
+test("履歴から1つ前に戻せる", async () => {
+  const v1 = { layers: [{ name: "テロップ", clips: [{ type: "text", text: "古い", start: 0, end: 2 }] }] };
+  const v2 = { layers: [{ name: "テロップ", clips: [{ type: "text", text: "新しい", start: 0, end: 2 }] }] };
+  await post("/api/project", { name: "履歴テスト", project: v1, newVersion: true });
+  await post("/api/project", { name: "履歴テスト", project: v2, newVersion: true });
+
+  const { versions } = await (await fetch(`${base}/api/versions?name=履歴テスト`)).json();
+  if (versions.length === 0) return; // git が無い環境
+
+  assert.equal(versions.length, 2);
+  assert.equal(versions[0].current, true);
+
+  const restored = await (await post("/api/restore", { name: "履歴テスト" })).json();
+  assert.equal(restored.project.layers[0].clips[0].text, "古い");
+
+  // 戻した状態も版として残るので、進み直せる
+  const { versions: after } = await (await fetch(`${base}/api/versions?name=履歴テスト`)).json();
+  assert.equal(after.length, 3);
+});
+
+test("戻れないときは 400 とメッセージを返す", async () => {
+  const res = await post("/api/restore", { name: "履歴の無い名前", version: "deadbeef" });
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).error, /版が見つかりません/);
+});
+
 test("プロジェクトを削除できる", async () => {
   await post("/api/project", { name: "消す対象", project: { layers: [] } });
   const res = await fetch(`${base}/api/project?name=消す対象`, { method: "DELETE" });

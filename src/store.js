@@ -8,6 +8,9 @@
 import fs from "node:fs";
 import path from "node:path";
 
+// history.js は projectDir() を使うので相互参照になるが、
+// どちらも実行時にしか呼ばないので初期化順の問題は起きない。
+import { commitProject } from "./history.js";
 import { getWorkspace } from "./workspace.js";
 
 /** 保存先はワークスペースの中。切り替えたらプロジェクトも一緒に切り替わる。 */
@@ -61,7 +64,7 @@ export function readProject(name = DEFAULT_PROJECT) {
  * 保存。編集途中の状態も保存できるよう、ここでは中身の妥当性までは見ない
  * （レイヤーの整合性は書き出すときに検証する）。
  */
-export function writeProject(name = DEFAULT_PROJECT, project) {
+export function writeProject(name = DEFAULT_PROJECT, project, { newVersion = false } = {}) {
   if (!project || typeof project !== "object" || Array.isArray(project)) {
     throw new Error("プロジェクトはオブジェクトで渡してください");
   }
@@ -85,7 +88,10 @@ export function writeProject(name = DEFAULT_PROJECT, project) {
   }
 
   fs.writeFileSync(file, json, "utf8");
-  return { name, bytes: Buffer.byteLength(json), path: `.sukima/${name}.json` };
+
+  // 履歴は git 側に任せる。使えなくても保存は通す。
+  const version = commitProject(name, { force: newVersion });
+  return { name, bytes: Buffer.byteLength(json), path: `.sukima/${name}.json`, version };
 }
 
 /** 直前の内容に戻す。戻せなければ null。 */

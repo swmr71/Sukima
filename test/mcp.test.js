@@ -50,6 +50,7 @@ test("ツールが一通り公開されている", async () => {
     "list_fonts",
     "list_media",
     "list_projects",
+    "list_versions",
     "load_project",
     "patch_project",
     "preview_frame",

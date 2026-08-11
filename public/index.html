@@ -39,6 +39,16 @@
       </div>
     </dialog>
 
+    <dialog id="history-dialog">
+      <h2>履歴</h2>
+      <p class="muted">保存のたびに記録されます。短い間隔の保存は1つにまとまります。</p>
+      <ul id="history-list" class="folder-list"></ul>
+      <p id="history-error" class="status error"></p>
+      <div class="row">
+        <button id="history-close" class="ghost" type="button">閉じる</button>
+      </div>
+    </dialog>
+
     <main>
       <section class="stage">
         <div class="viewer" id="viewer">
@@ -69,6 +79,8 @@
             </select>
             <input id="project-name" type="text" value="current" aria-label="プロジェクト名" />
             <button id="save-project" class="ghost" type="button">保存</button>
+            <button id="undo-project" class="ghost" type="button" title="1つ前の保存に戻す">戻る</button>
+            <button id="history-open" class="ghost" type="button" title="保存の履歴から選んで戻す">履歴</button>
             <button id="copy-json" class="ghost" type="button">JSONをコピー</button>
           </div>
           <div id="tracks" class="tracks">

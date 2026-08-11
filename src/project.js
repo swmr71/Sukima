@@ -7,10 +7,15 @@
  *     width, height, fps, background, duration,   // 省略時は素材から決める
  *     fadeIn, fadeOut, fadeColor,                 // 完成品全体のフェード
  *     layers: [                                   // 配列の順に下から重なる
- *       { name, clips: [ {type:"video", source, start, in, duration, x, y, width, height, fit, opacity, fadeIn, fadeOut, volume, mute} ] },
+ *       { name, clips: [ {type:"video", source, start, in, duration, x, y, width, height, fit, opacity, fadeIn, fadeOut, transition, volume, mute} ] },
  *       { name, clips: [ {type:"text", text, start, end, ...テキストの指定} ] }
  *     ]
  *   }
+ *
+ * start を省くと、同じレイヤーの1つ前のクリップの終わりに繋がる。
+ * transition を付けると、その秒数だけ手前に食い込ませて重ね、
+ * 重なった分をフェードインさせる（＝クロスフェード）。
+ * 位置を計算で出すので、尺を変えても以降のクリップが勝手に付いてくる。
  */
 import { probe } from "./ffmpeg.js";
 import { resolveInput, toRelative } from "./workspace.js";
@@ -22,7 +27,6 @@ const FALLBACK = { width: 1280, height: 720, fps: 30 };
 const num = (v, fallback) => (v === undefined || v === null ? fallback : Number(v));
 
 const VIDEO_DEFAULTS = {
-  start: 0,
   in: 0,
   fit: "contain",
   opacity: 1,
@@ -47,7 +51,33 @@ async function collectSources(layers) {
   return byPath;
 }
 
-function normalizeVideoClip(raw, { sources, canvas, where }) {
+/**
+ * クロスフェード（ディゾルブ）の秒数を読む。
+ *
+ * 繋ぎ目で前のクリップに「重ねながら」出てくるので、
+ * 隣に並べて fadeOut と fadeIn を突き合わせたときのように黒へ落ちない。
+ * 数値でも { type: "crossfade", duration: 0.5 } でも書ける。
+ */
+function transitionDuration(raw, where) {
+  const t = raw.transition;
+  if (t === undefined || t === null) return 0;
+
+  if (typeof t === "object") {
+    const type = t.type ?? "crossfade";
+    if (type !== "crossfade") {
+      throw new Error(`${where}: transition.type は "crossfade" だけ対応しています（${type}）`);
+    }
+  }
+  const d = Number(typeof t === "object" ? t.duration : t);
+  if (!(d > 0)) throw new Error(`${where}: transition の秒数は 0 より大きくしてください`);
+  return d;
+}
+
+/**
+ * prev は同じレイヤーの1つ前の映像クリップ（無ければ null）。
+ * start を省くと prev の終わりに繋ぐので、素材が増えても足し算をしなくてよい。
+ */
+function normalizeVideoClip(raw, { sources, canvas, where, prev = null }) {
   const c = { ...VIDEO_DEFAULTS, ...raw };
   const src = sources.get(raw.source);
   if (!src) throw new Error(`${where}: source が指定されていません`);
@@ -65,18 +95,36 @@ function normalizeVideoClip(raw, { sources, canvas, where }) {
     throw new Error(`${where}: duration (${duration}s) が素材の残り ${maxDuration}s を超えています`);
   }
 
-  const start = num(c.start, 0);
+  const xfade = transitionDuration(raw, where);
+  if (xfade > 0) {
+    if (!prev) {
+      throw new Error(`${where}: transition は2番目以降のクリップに指定してください（重ねる相手がいません）`);
+    }
+    if (xfade > duration) {
+      throw new Error(`${where}: transition (${xfade}s) がこのクリップの長さ ${duration}s より長いです`);
+    }
+    if (xfade > prev.duration) {
+      throw new Error(`${where}: transition (${xfade}s) が前のクリップの長さ ${prev.duration}s より長いです`);
+    }
+  }
+
+  // start 省略で前のクリップの終わりに繋ぐ。transition があるぶんだけ手前に食い込ませる。
+  const autoStart = prev ? Number((prev.end - xfade).toFixed(3)) : 0;
+  const start = raw.start === undefined || raw.start === null ? autoStart : num(raw.start, 0);
   if (start < 0) throw new Error(`${where}: start が負の値です`);
+
+  // 重なった分ちょうどをかけて出てくれば、下の絵から溶けて見える
+  const fadeIn = xfade > 0 ? num(raw.fadeIn, xfade) : num(c.fadeIn, 0);
+  const fadeOut = num(c.fadeOut, 0);
+  if (fadeIn + fadeOut > duration) {
+    throw new Error(`${where}: fadeIn + fadeOut (${fadeIn + fadeOut}s) がクリップの長さ ${duration}s を超えています`);
+  }
 
   if (!FIT_MODES.includes(c.fit)) {
     throw new Error(`${where}: fit が不正です: ${c.fit}（使えるのは ${FIT_MODES.join(", ")}）`);
   }
   const opacity = num(c.opacity, 1);
   if (opacity <= 0 || opacity > 1) throw new Error(`${where}: opacity は 0 より大きく 1 以下にしてください`);
-
-  if (c.fadeIn + c.fadeOut > duration) {
-    throw new Error(`${where}: fadeIn + fadeOut (${c.fadeIn + c.fadeOut}s) がクリップの長さ ${duration}s を超えています`);
-  }
 
   return {
     type: "video",
@@ -92,8 +140,9 @@ function normalizeVideoClip(raw, { sources, canvas, where }) {
     height: num(c.height, canvas.height),
     fit: c.fit,
     opacity,
-    fadeIn: num(c.fadeIn, 0),
-    fadeOut: num(c.fadeOut, 0),
+    fadeIn,
+    fadeOut,
+    transition: xfade,
     volume: num(c.volume, 1),
     mute: Boolean(c.mute) || !src.info.hasAudio,
     hasAudio: src.info.hasAudio,
@@ -121,15 +170,22 @@ export async function normalizeProject(project = {}) {
     throw new Error(`出力サイズは偶数にしてください: ${canvas.width}x${canvas.height}`);
   }
 
-  const normalizedLayers = layers.map((layer, li) => ({
-    name: layer.name ?? `レイヤー${li + 1}`,
-    clips: (layer.clips ?? []).map((clip, ci) => {
-      const where = `layers[${li}].clips[${ci}]`;
-      if (clip.type === "video") return normalizeVideoClip(clip, { sources, canvas, where });
-      if (clip.type === "text") return { ...clip, type: "text", where };
-      throw new Error(`${where}: type は "video" か "text" にしてください（${clip.type}）`);
-    }),
-  }));
+  const normalizedLayers = layers.map((layer, li) => {
+    // 同じレイヤーの1つ前の映像クリップを覚えておく（start 省略と transition の基準）
+    let prev = null;
+    return {
+      name: layer.name ?? `レイヤー${li + 1}`,
+      clips: (layer.clips ?? []).map((clip, ci) => {
+        const where = `layers[${li}].clips[${ci}]`;
+        if (clip.type === "video") {
+          prev = normalizeVideoClip(clip, { sources, canvas, where, prev });
+          return prev;
+        }
+        if (clip.type === "text") return { ...clip, type: "text", where };
+        throw new Error(`${where}: type は "video" か "text" にしてください（${clip.type}）`);
+      }),
+    };
+  });
 
   const allClips = normalizedLayers.flatMap((l) => l.clips);
   if (allClips.length === 0) throw new Error("クリップが1つもありません");

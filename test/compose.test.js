@@ -175,6 +175,115 @@ test("書き出さずに合成結果の1コマを取れる", async () => {
   assert.equal(jpeg.subarray(0, 2).toString("hex"), "ffd8");
 });
 
+test("start を省くと前のクリップの終わりに繋がる", async () => {
+  const np = await normalizeProject({
+    layers: [
+      {
+        name: "ベース",
+        clips: [
+          { type: "video", source: "a.mp4", duration: 2 },
+          { type: "video", source: "b.mp4", duration: 3 },
+          { type: "video", source: "a.mp4", duration: 1 },
+        ],
+      },
+    ],
+  });
+  const clips = np.layers[0].clips;
+  assert.deepEqual(clips.map((c) => c.start), [0, 2, 5]);
+  assert.deepEqual(clips.map((c) => c.end), [2, 5, 6]);
+  assert.equal(np.canvas.duration, 6);
+});
+
+test("transition で重ねると、その分だけ全体が縮む", async () => {
+  const np = await normalizeProject({
+    layers: [
+      {
+        name: "ベース",
+        clips: [
+          { type: "video", source: "a.mp4", duration: 3 },
+          { type: "video", source: "b.mp4", duration: 3, transition: 0.5 },
+        ],
+      },
+    ],
+  });
+  const [first, second] = np.layers[0].clips;
+  assert.equal(first.end, 3);
+  assert.equal(second.start, 2.5); // 0.5 秒だけ食い込む
+  assert.equal(second.fadeIn, 0.5); // 重なった分ちょうどをかけて溶ける
+  assert.equal(np.canvas.duration, 5.5); // 6 秒ではなく、重なった分だけ短い
+
+  // 前のクリップは黒に落とさない（落とすと下地が見えてしまう）
+  assert.equal(first.fadeOut, 0);
+});
+
+test("transition は { type, duration } でも書ける", async () => {
+  const np = await normalizeProject({
+    layers: [
+      {
+        clips: [
+          { type: "video", source: "a.mp4", duration: 2 },
+          { type: "video", source: "b.mp4", duration: 2, transition: { type: "crossfade", duration: 0.4 } },
+        ],
+      },
+    ],
+  });
+  assert.equal(np.layers[0].clips[1].start, 1.6);
+  assert.equal(np.layers[0].clips[1].fadeIn, 0.4);
+});
+
+test("無理な transition は弾く", async () => {
+  const withTransition = (clips) => normalizeProject({ layers: [{ clips }] });
+
+  await assert.rejects(
+    () => withTransition([{ type: "video", source: "a.mp4", duration: 2, transition: 0.5 }]),
+    /2番目以降のクリップに指定してください/
+  );
+  await assert.rejects(
+    () =>
+      withTransition([
+        { type: "video", source: "a.mp4", duration: 2 },
+        { type: "video", source: "b.mp4", duration: 0.3, transition: 0.5 },
+      ]),
+    /このクリップの長さ/
+  );
+  await assert.rejects(
+    () =>
+      withTransition([
+        { type: "video", source: "a.mp4", duration: 0.3 },
+        { type: "video", source: "b.mp4", duration: 2, transition: 0.5 },
+      ]),
+    /前のクリップの長さ/
+  );
+  await assert.rejects(
+    () =>
+      withTransition([
+        { type: "video", source: "a.mp4", duration: 2 },
+        { type: "video", source: "b.mp4", duration: 2, transition: { type: "wipe", duration: 0.5 } },
+      ]),
+    /だけ対応しています/
+  );
+});
+
+test("クロスフェードを実際に書き出せる", async () => {
+  const result = await renderProject({
+    project: {
+      width: 320, height: 240,
+      layers: [
+        {
+          name: "ベース",
+          clips: [
+            { type: "video", source: "a.mp4", duration: 3 },
+            { type: "video", source: "b.mp4", duration: 3, transition: 1 },
+          ],
+        },
+      ],
+    },
+    output: "xfade.mp4",
+    preset: "ultrafast",
+  });
+  assert.ok(Math.abs(result.duration - 5) < 0.3, `重なった分が反映されていない: ${result.duration}`);
+});
+
 test("下見は低画質・低 fps で書き出す", async () => {
   const result = await renderProjectDraft({ project: twoClips, width: 320, fps: 8 });
   assert.equal(result.output, ".sukima/preview/draft.mp4");
@@ -185,6 +294,37 @@ test("下見は低画質・低 fps で書き出す", async () => {
 
   // 何度押しても上書きできる（毎回別名を作らない）
   await renderProjectDraft({ project: twoClips, width: 320, fps: 8 });
+});
+
+test("中身が変わらなければ下見を焼き直さない", async () => {
+  const first = await renderProjectDraft({ project: twoClips, width: 240, fps: 8 });
+  assert.equal(first.cached, false);
+
+  const second = await renderProjectDraft({ project: twoClips, width: 240, fps: 8 });
+  assert.equal(second.cached, true);
+  assert.equal(second.resolution, first.resolution);
+
+  // 設定が変われば作り直す
+  const wider = await renderProjectDraft({ project: twoClips, width: 320, fps: 8 });
+  assert.equal(wider.cached, false);
+
+  // プロジェクトが変われば作り直す
+  const edited = JSON.parse(JSON.stringify(twoClips));
+  edited.layers[0].clips[0].duration = 1.5;
+  assert.equal((await renderProjectDraft({ project: edited, width: 320, fps: 8 })).cached, false);
+
+  // cache: false なら鍵が同じでも焼き直す
+  assert.equal((await renderProjectDraft({ project: edited, width: 320, fps: 8, cache: false })).cached, false);
+});
+
+test("素材が差し替わったら下見を作り直す", async () => {
+  await renderProjectDraft({ project: twoClips, width: 160, fps: 6 });
+  assert.equal((await renderProjectDraft({ project: twoClips, width: 160, fps: 6 })).cached, true);
+
+  // 中身は同じでも、素材のファイルが書き換わったら鍵が変わる
+  const now = new Date();
+  fs.utimesSync(path.join(workspace, "a.mp4"), now, now);
+  assert.equal((await renderProjectDraft({ project: twoClips, width: 160, fps: 6 })).cached, false);
 });
 
 test("下見は素材の fps を超えない", async () => {

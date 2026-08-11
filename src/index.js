@@ -9,6 +9,7 @@ import { z } from "zod";
 import { renderProject, renderProjectDraft } from "./compose.js";
 import { renderEdit } from "./edit.js";
 import { probe } from "./ffmpeg.js";
+import { listVersions, readPreviousVersion, readVersion } from "./history.js";
 import { applyPatch } from "./patch.js";
 import { buildTimeline, previewFrames } from "./preview.js";
 import { FIT_MODES } from "./project.js";
@@ -427,15 +428,56 @@ tool(
     title: "プロジェクトを1つ前に戻す",
     description:
       "上書きされる直前の内容に戻す。AI と人が同じプロジェクトを触るので、" +
-      "取り違えて保存してしまったときの復旧に使う。戻せるのは1つ前まで。",
+      "取り違えて保存してしまったときの復旧に使う。" +
+      "version を省くと1つ前の版に戻る。list_versions で見た版を指定すればそこまで戻れる。" +
+      "戻した状態も新しい版として記録されるので、戻しすぎても進み直せる。",
     inputSchema: {
       name: z.string().optional().describe(`プロジェクト名。既定 "${DEFAULT_PROJECT}"`),
+      version: z.string().optional().describe("戻したい版（list_versions の version）。省略で1つ前"),
     },
   },
-  ({ name = DEFAULT_PROJECT }) => {
+  ({ name = DEFAULT_PROJECT, version }) => {
+    // 版が指定されていれば git の履歴から、無ければ1つ前へ
+    if (version) {
+      const project = readVersion(name, version);
+      if (!project) throw new Error(`版が見つかりません: ${version}（list_versions で確認してください）`);
+      // 戻したこと自体を版として残す（戻しすぎても進み直せるように）
+      writeProject(name, project, { newVersion: true });
+      return { name, project, restored: version };
+    }
+
+    const previous = readPreviousVersion(name);
+    if (previous?.project) {
+      writeProject(name, previous.project, { newVersion: true });
+      return { name, project: previous.project, restored: previous.short, at: previous.at };
+    }
+
+    // git が使えない環境では、上書き直前の控えに頼る
     const project = restoreProject(name);
-    if (!project) throw new Error(`プロジェクト「${name}」に戻せる控えがありません`);
-    return { name, project, restored: true };
+    if (!project) throw new Error(`プロジェクト「${name}」に戻せる版がありません`);
+    return { name, project, restored: "backup" };
+  }
+);
+
+tool(
+  "list_versions",
+  {
+    title: "プロジェクトの履歴",
+    description:
+      "保存のたびに記録された版を新しい順に一覧する。restore_project に version を渡せばその時点に戻せる。" +
+      "短い間隔の保存は1つの版にまとまる。",
+    inputSchema: {
+      name: z.string().optional().describe(`プロジェクト名。既定 "${DEFAULT_PROJECT}"`),
+      limit: z.number().int().min(1).max(200).optional().describe("最大件数。既定 50"),
+    },
+  },
+  ({ name = DEFAULT_PROJECT, limit = 50 }) => {
+    const versions = listVersions(name, { limit });
+    return {
+      name,
+      versions,
+      note: versions.length === 0 ? "履歴がありません（git が使えないか、まだ保存していません）" : undefined,
+    };
   }
 );
 

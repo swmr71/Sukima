@@ -15,6 +15,7 @@ import { probe } from "./ffmpeg.js";
 import { listFontFiles, resolveFont } from "./fonts.js";
 import { POSITION_NAMES } from "./filters.js";
 import { FIT_MODES } from "./project.js";
+import { listVersions, readPreviousVersion, readVersion } from "./history.js";
 import { DEFAULT_PROJECT, deleteProject, listProjects, readProject, watchProjects, writeProject } from "./store.js";
 import { getWorkspace, listFolders, listRoots, resolveInput, setWorkspace, toRelative, watchWorkspace } from "./workspace.js";
 
@@ -192,6 +193,26 @@ async function handle(req, res, url) {
     return;
   }
 
+  // 履歴（.sukima の中の git）
+  if (req.method === "GET" && url.pathname === "/api/versions") {
+    const name = q.get("name") || DEFAULT_PROJECT;
+    sendJson(res, 200, { name, versions: listVersions(name, { limit: 50 }) });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/restore") {
+    const { name = DEFAULT_PROJECT, version } = await readBody(req);
+    const project = version ? readVersion(name, version) : readPreviousVersion(name)?.project;
+    if (!project) {
+      sendJson(res, 400, { error: version ? `版が見つかりません: ${version}` : "これ以上戻せません" });
+      return;
+    }
+    // 戻したこと自体を版として残す（戻しすぎても進み直せるように）
+    writeProject(name, project, { newVersion: true });
+    sendJson(res, 200, { name, project });
+    return;
+  }
+
   if (req.method === "GET" && url.pathname === "/api/project") {
     const name = q.get("name") || DEFAULT_PROJECT;
     sendJson(res, 200, { name, project: readProject(name) });
@@ -199,8 +220,9 @@ async function handle(req, res, url) {
   }
 
   if (req.method === "POST" && url.pathname === "/api/project") {
-    const { name = DEFAULT_PROJECT, project } = await readBody(req);
-    sendJson(res, 200, writeProject(name, project));
+    // 自動保存は直前の版にまとめ、人が押した「保存」は区切りとして版を分ける
+    const { name = DEFAULT_PROJECT, project, newVersion = false } = await readBody(req);
+    sendJson(res, 200, writeProject(name, project, { newVersion }));
     return;
   }
 

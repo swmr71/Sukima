@@ -731,7 +731,8 @@ async function saveNow({ quiet = true } = {}) {
   const json = JSON.stringify(project);
   if (quiet && json === lastSavedJson) return;
   try {
-    await postJson("/api/project", { name: projectName(), project });
+    // 人が押した保存は履歴の区切りにする（自動保存は直前の版にまとまる）
+    await postJson("/api/project", { name: projectName(), project, newVersion: !quiet });
     lastSavedJson = json;
     $("save-status").textContent = `保存済み ${new Date().toLocaleTimeString()}`;
   } catch (err) {
@@ -784,6 +785,57 @@ async function refreshProjectList() {
     el("option", { value: "", textContent: "保存済み…" }),
     ...projects.map((p) => el("option", { value: p.name, textContent: p.name }))
   );
+}
+
+// ---- 履歴（.sukima の中の git） ----
+
+/** 1つ前の保存に戻す。戻した状態も版として残るので、戻しすぎても進み直せる。 */
+async function undoProject(version) {
+  try {
+    const res = await postJson("/api/restore", { name: projectName(), version });
+    const { project } = await res.json();
+    applyProject(project);
+    lastSavedJson = JSON.stringify(buildProject());
+    $("save-status").textContent = version ? "選んだ版に戻しました" : "1つ前に戻しました";
+    schedulePreview();
+  } catch (err) {
+    $("save-status").textContent = `戻せません: ${err.message}`;
+  }
+}
+
+const timeLabel = (iso) => new Date(iso).toLocaleString();
+
+async function openHistory() {
+  const list = $("history-list");
+  $("history-error").textContent = "";
+  list.replaceChildren(el("li", { className: "muted", textContent: "読み込み中…" }));
+  $("history-dialog").showModal();
+
+  try {
+    const { versions } = await (await api(`/api/versions?name=${encodeURIComponent(projectName())}`)).json();
+    if (versions.length === 0) {
+      list.replaceChildren(
+        el("li", { className: "muted", textContent: "履歴がありません（git が使えないか、まだ保存していません）" })
+      );
+      return;
+    }
+    list.replaceChildren(
+      ...versions.map((v) => {
+        const btn = el("button", {
+          type: "button",
+          textContent: `${timeLabel(v.at)}${v.current ? "（いま）" : ""}  ${v.short}`,
+          disabled: v.current,
+        });
+        btn.addEventListener("click", async () => {
+          $("history-dialog").close();
+          await undoProject(v.version);
+        });
+        return el("li", {}, btn);
+      })
+    );
+  } catch (err) {
+    $("history-error").textContent = err.message;
+  }
 }
 
 /**
@@ -894,8 +946,9 @@ async function updateDraft() {
     video.src = `/api/video?input=${encodeURIComponent(draft.output)}&t=${Date.now()}`;
     video.hidden = state.mode !== "draft";
     $("viewer-empty").hidden = true;
-    $("preview-status").textContent =
-      `下見 ${draft.resolution} / ${draft.fps}fps（${(draft.elapsedMs / 1000).toFixed(1)}秒で作成）`;
+    $("preview-status").textContent = draft.cached
+      ? `下見 ${draft.resolution} / ${draft.fps}fps（変更が無いので前回のもの）`
+      : `下見 ${draft.resolution} / ${draft.fps}fps（${(draft.elapsedMs / 1000).toFixed(1)}秒で作成）`;
   } catch (err) {
     if (token !== draftToken) return;
     $("preview-status").textContent = `下見を作れません: ${err.message}`;
@@ -1067,6 +1120,10 @@ async function main() {
     await loadProject(name);
     $("save-status").textContent = `「${name}」を読み込みました`;
   });
+
+  $("undo-project").addEventListener("click", () => undoProject());
+  $("history-open").addEventListener("click", openHistory);
+  $("history-close").addEventListener("click", () => $("history-dialog").close());
 
   $("copy-json").addEventListener("click", async () => {
     await navigator.clipboard.writeText(JSON.stringify(buildProject(), null, 2));

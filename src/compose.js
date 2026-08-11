@@ -8,6 +8,7 @@
  *   4. 最後に全体のフェードをかける
  * という流れ。音声は各クリップを adelay でタイムライン位置に置いてから amix する。
  */
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,7 +17,7 @@ import { ffmpeg, probe } from "./ffmpeg.js";
 import { buildDrawText, quote } from "./filters.js";
 import { normalizeProject } from "./project.js";
 import { normalizeTexts } from "./text.js";
-import { resolveOutput, toRelative } from "./workspace.js";
+import { resolveInput, resolveInWorkspace, resolveOutput, toRelative } from "./workspace.js";
 
 const n = (v) => String(Number(Number(v).toFixed(4)));
 
@@ -234,7 +235,14 @@ export async function renderProjectDraft({
   crf = 34,
   preset = "ultrafast",
   audio = false,
+  cache = true,
 }) {
+  const key = draftKey(project, { width, fps, crf, preset, audio });
+  if (cache) {
+    const hit = readDraftCache(output, key);
+    if (hit) return hit;
+  }
+
   const np = await normalizeProject(project);
   np.canvas.fps = Math.min(np.canvas.fps, Math.max(1, Number(fps)));
 
@@ -265,7 +273,7 @@ export async function renderProjectDraft({
     ]);
 
     const result = await probe(outAbs);
-    return {
+    const info = {
       output: toRelative(outAbs),
       duration: result.duration,
       resolution: `${result.width}x${result.height}`,
@@ -273,9 +281,58 @@ export async function renderProjectDraft({
       sizeBytes: result.size,
       elapsedMs: Date.now() - startedAt,
       draft: true,
+      cached: false,
     };
+    writeDraftCache(outAbs, key, info);
+    return info;
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+// ---- 下見の使い回し ----
+//
+// 中身が変わっていないのに毎回焼き直すと、見るたびに待たされる。
+// プロジェクトと素材の状態から鍵を作り、同じなら前回のファイルをそのまま返す。
+
+const cachePath = (outAbs) => `${outAbs}.json`;
+
+/** 素材が差し替わったら作り直したいので、パスだけでなく更新時刻と大きさも混ぜる。 */
+function draftKey(project, options) {
+  const sources = new Set();
+  for (const layer of project?.layers ?? []) {
+    for (const clip of layer.clips ?? []) {
+      if (clip?.type === "video" && clip.source) sources.add(clip.source);
+    }
+  }
+  const stats = [...sources].sort().map((p) => {
+    try {
+      const s = fs.statSync(resolveInput(p));
+      return `${p}:${s.mtimeMs}:${s.size}`;
+    } catch {
+      return `${p}:なし`;
+    }
+  });
+  return createHash("sha1").update(JSON.stringify({ project, options, stats })).digest("hex");
+}
+
+function readDraftCache(output, key) {
+  try {
+    const outAbs = resolveInWorkspace(output, { label: "output" });
+    if (!fs.existsSync(outAbs)) return null;
+    const saved = JSON.parse(fs.readFileSync(cachePath(outAbs), "utf8"));
+    if (saved.key !== key) return null;
+    return { ...saved.info, elapsedMs: 0, cached: true };
+  } catch {
+    return null;
+  }
+}
+
+function writeDraftCache(outAbs, key, info) {
+  try {
+    fs.writeFileSync(cachePath(outAbs), JSON.stringify({ key, info }), "utf8");
+  } catch {
+    // 使い回せないだけなので、書けなくても止めない
   }
 }
 

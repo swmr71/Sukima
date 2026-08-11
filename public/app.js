@@ -662,13 +662,16 @@ async function adoptWorkspace(workspace) {
   await loadSources();
   await refreshProjectList();
   if (!(await loadProject().catch(() => false))) {
-    state.project = { width: null, height: null, fps: null, background: "black", fadeIn: 0, fadeOut: 0, layers: [{ name: "レイヤー1", clips: [] }] };
-    state.selected = null;
-    state.activeLayer = null;
-    state.infoCache.clear();
-    lastSavedJson = null;
-    syncOutputInputs();
-    render();
+    // 移った先に何も無いだけなので、空の状態を保存し返してはいけない
+    withoutSaving(() => {
+      state.project = { width: null, height: null, fps: null, background: "black", fadeIn: 0, fadeOut: 0, layers: [{ name: "レイヤー1", clips: [] }] };
+      state.selected = null;
+      state.activeLayer = null;
+      state.infoCache.clear();
+      lastSavedJson = null;
+      syncOutputInputs();
+      render();
+    });
     $("preview").hidden = true;
     $("viewer-empty").hidden = false;
   }
@@ -697,8 +700,27 @@ let lastSavedJson = null;
 
 const projectName = () => $("project-name").value.trim() || "current";
 
+/**
+ * 読み込みやフォルダ移動での再描画を「編集」と数えないための目印。
+ *
+ * render() は必ず scheduleSave() を通るので、これが無いと
+ * 「空のプロジェクトを描いた」だけで保存が走り、
+ * AI が保存した内容を空で塗り潰してしまう。
+ */
+let applying = 0;
+
+function withoutSaving(fn) {
+  applying++;
+  try {
+    return fn();
+  } finally {
+    applying--;
+  }
+}
+
 /** 編集のたびに保存する。ブラウザを閉じても続きから再開できるように。 */
 function scheduleSave() {
+  if (applying > 0) return;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(saveNow, 700);
 }
@@ -719,6 +741,10 @@ async function saveNow({ quiet = true } = {}) {
 /** 保存されているプロジェクトを画面に流し込む。 */
 function applyProject(project) {
   if (!project || !Array.isArray(project.layers) || project.layers.length === 0) return false;
+  return withoutSaving(() => applyProjectNow(project));
+}
+
+function applyProjectNow(project) {
   state.project = {
     width: project.width ?? null,
     height: project.height ?? null,
@@ -1014,7 +1040,8 @@ async function main() {
   $("mode-result").addEventListener("click", () => setMode("result"));
   $("render").addEventListener("click", renderProject);
 
-  window.addEventListener("resize", () => render());
+  // 幅を測り直すだけなので、編集ではない
+  window.addEventListener("resize", () => withoutSaving(() => render()));
 
   await refreshProjectList();
   connectEvents();
@@ -1024,7 +1051,8 @@ async function main() {
   if (restored) {
     $("save-status").textContent = "前回の続きを開きました";
   } else {
-    render();
+    // まだ何も作っていない。開いただけで空のファイルを置きにいかない
+    withoutSaving(() => render());
   }
 }
 

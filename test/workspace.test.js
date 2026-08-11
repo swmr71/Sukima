@@ -42,6 +42,15 @@ test("人が UI で選んだフォルダは許可に加わる", () => {
   ws.setWorkspace(allowed);
 });
 
+test(".sukima 自身は作業フォルダにできない", () => {
+  // 入ってしまうと .sukima/.sukima ができ、UI と AI が別の場所を読み書きする
+  const store = path.join(allowed, ".sukima");
+  fs.mkdirSync(store, { recursive: true });
+  assert.throws(() => ws.setWorkspace(".sukima"), /プロジェクトの保管場所/);
+  assert.throws(() => ws.setWorkspace(store, { trusted: true }), /プロジェクトの保管場所/);
+  assert.equal(ws.getWorkspace(), allowed);
+});
+
 test("無いフォルダは弾く", () => {
   assert.throws(() => ws.setWorkspace(path.join(base, "無い"), { trusted: true }), /見つかりません/);
   assert.throws(() => ws.setWorkspace(""), /空です/);

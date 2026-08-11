@@ -55,6 +55,7 @@ test("ツールが一通り公開されている", async () => {
     "preview_timeline",
     "probe_media",
     "render_project",
+    "restore_project",
     "save_project",
     "set_workspace",
   ]);

@@ -25,6 +25,10 @@ export function assertProjectName(name) {
 
 const projectPath = (name) => path.join(projectDir(), `${assertProjectName(name)}.json`);
 
+/** 上書き前の控え。一覧に混ざらないよう、サブフォルダに分けて置く。 */
+const backupDir = () => path.join(projectDir(), "backup");
+const backupPath = (name) => path.join(backupDir(), `${assertProjectName(name)}.json`);
+
 /** 保存されているプロジェクト名の一覧（更新が新しい順）。 */
 export function listProjects() {
   if (!fs.existsSync(projectDir())) return [];
@@ -65,8 +69,32 @@ export function writeProject(name = DEFAULT_PROJECT, project) {
 
   fs.mkdirSync(projectDir(), { recursive: true });
   const json = JSON.stringify(project, null, 2);
-  fs.writeFileSync(projectPath(name), json, "utf8");
+  const file = projectPath(name);
+
+  // AI と人が同じファイルを触るので、上書きの1つ前だけは残しておく。
+  // 取り違えても restore_project で戻せる。
+  let previous = null;
+  try {
+    previous = fs.readFileSync(file, "utf8");
+  } catch {
+    previous = null;
+  }
+  if (previous !== null && previous !== json) {
+    fs.mkdirSync(backupDir(), { recursive: true });
+    fs.writeFileSync(backupPath(name), previous, "utf8");
+  }
+
+  fs.writeFileSync(file, json, "utf8");
   return { name, bytes: Buffer.byteLength(json), path: `.sukima/${name}.json` };
+}
+
+/** 直前の内容に戻す。戻せなければ null。 */
+export function restoreProject(name = DEFAULT_PROJECT) {
+  const backup = backupPath(name);
+  if (!fs.existsSync(backup)) return null;
+  const project = JSON.parse(fs.readFileSync(backup, "utf8"));
+  writeProject(name, project); // いまの内容が次の「直前」になる
+  return project;
 }
 
 export function deleteProject(name) {

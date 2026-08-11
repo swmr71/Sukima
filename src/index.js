@@ -11,7 +11,7 @@ import { renderEdit } from "./edit.js";
 import { probe } from "./ffmpeg.js";
 import { buildTimeline, previewFrames } from "./preview.js";
 import { FIT_MODES } from "./project.js";
-import { DEFAULT_PROJECT, listProjects, readProject, writeProject } from "./store.js";
+import { DEFAULT_PROJECT, listProjects, readProject, restoreProject, writeProject } from "./store.js";
 import { listFontFiles, resolveFont } from "./fonts.js";
 import { POSITION_NAMES } from "./filters.js";
 import { getWorkspace, listRoots, resolveInput, resolveInWorkspace, setWorkspace, toRelative } from "./workspace.js";
@@ -345,6 +345,24 @@ tool(
     const project = readProject(name);
     if (!project) throw new Error(`プロジェクト「${name}」が見つかりません`);
     return { name, project };
+  }
+);
+
+tool(
+  "restore_project",
+  {
+    title: "プロジェクトを1つ前に戻す",
+    description:
+      "上書きされる直前の内容に戻す。AI と人が同じプロジェクトを触るので、" +
+      "取り違えて保存してしまったときの復旧に使う。戻せるのは1つ前まで。",
+    inputSchema: {
+      name: z.string().optional().describe(`プロジェクト名。既定 "${DEFAULT_PROJECT}"`),
+    },
+  },
+  ({ name = DEFAULT_PROJECT }) => {
+    const project = restoreProject(name);
+    if (!project) throw new Error(`プロジェクト「${name}」に戻せる控えがありません`);
+    return { name, project, restored: true };
   }
 );
 

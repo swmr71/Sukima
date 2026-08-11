@@ -59,6 +59,36 @@ test("削除できる", () => {
   assert.equal(store.deleteProject("消す"), false);
 });
 
+test("上書きされても1つ前に戻せる", () => {
+  store.writeProject("戻す", sample("元の版"));
+  store.writeProject("戻す", { layers: [] }); // 空で塗り潰してしまった
+  assert.deepEqual(store.readProject("戻す"), { layers: [] });
+
+  assert.deepEqual(store.restoreProject("戻す"), sample("元の版"));
+  assert.deepEqual(store.readProject("戻す"), sample("元の版"));
+
+  // 戻した操作自体も控えが残るので、戻しすぎたら戻し返せる
+  assert.deepEqual(store.restoreProject("戻す"), { layers: [] });
+});
+
+test("控えが無ければ null", () => {
+  assert.equal(store.restoreProject("控えなし"), null);
+});
+
+test("同じ内容の保存では控えを上書きしない", () => {
+  store.writeProject("据え置き", sample("大事な版"));
+  store.writeProject("据え置き", { layers: [] });
+  store.writeProject("据え置き", { layers: [] }); // 空を2回保存しても
+  assert.deepEqual(store.restoreProject("据え置き"), sample("大事な版")); // 大事な版は残る
+});
+
+test("控えは一覧に混ざらない", () => {
+  store.writeProject("控え確認", sample());
+  store.writeProject("控え確認", { layers: [] });
+  const names = store.listProjects().map((p) => p.name);
+  assert.ok(!names.includes("backup"), names.join(", "));
+});
+
 test("保存すると監視側に名前が届く", async () => {
   const seen = [];
   const stop = store.watchProjects((name) => seen.push(name), { debounceMs: 30 });

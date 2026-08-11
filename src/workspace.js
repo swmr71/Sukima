@@ -111,7 +111,7 @@ function writeShared(abs) {
  */
 export function getWorkspace() {
   const shared = readShared();
-  if (shared && shared !== current && isInsideEnvRoots(shared) && isDirectory(shared)) {
+  if (shared && shared !== current && !isProjectStore(shared) && isInsideEnvRoots(shared) && isDirectory(shared)) {
     current = shared;
   }
   return current;
@@ -132,6 +132,12 @@ function isInside(base, abs) {
  * 起動時に渡された SUKIMA_WORKSPACE の中だけに絞る。
  */
 const isInsideEnvRoots = (abs) => envRoots.some((root) => isInside(root, abs));
+
+/**
+ * プロジェクトの保管場所（ワークスペース内の .sukima）自身をワークスペースにさせない。
+ * 中に入ってしまうと .sukima/.sukima ができ、UI と AI が別の場所を読み書きする。
+ */
+const isProjectStore = (abs) => abs.split(path.sep).includes(".sukima");
 
 const isDirectory = (abs) => {
   try {
@@ -177,6 +183,12 @@ export function setWorkspace(dir, { trusted = false } = {}) {
 
   if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) {
     throw new Error(`フォルダが見つかりません: ${dir}`);
+  }
+  if (isProjectStore(abs)) {
+    throw new Error(
+      `.sukima はプロジェクトの保管場所なので、作業フォルダにはできません: ${dir}\n` +
+        "素材が置いてある側のフォルダを指定してください。"
+    );
   }
   if (!isAllowed(abs)) {
     if (!trusted) {

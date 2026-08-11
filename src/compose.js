@@ -219,6 +219,67 @@ export async function renderProject({
 }
 
 /**
+ * 動きを確かめるための下見用の書き出し。
+ *
+ * 静止画では「フェードの効き具合」や「テロップの出入り」が分からないが、
+ * 本番の書き出しは 2560 幅だと数分かかって試行錯誤に使えない。
+ * キャンバスの fps を落とすとグラフ全体がその速さで動くので、
+ * 解像度を下げるより効く。音は既定で切る。
+ */
+export async function renderProjectDraft({
+  project,
+  output = ".sukima/preview/draft.mp4",
+  width = 480,
+  fps = 12,
+  crf = 34,
+  preset = "ultrafast",
+  audio = false,
+}) {
+  const np = await normalizeProject(project);
+  np.canvas.fps = Math.min(np.canvas.fps, Math.max(1, Number(fps)));
+
+  const outAbs = resolveOutput(output, { overwrite: true });
+  if (np.sources.some((s) => s.abs === outAbs)) {
+    throw new Error("素材と同じファイルには書き出せません。別名を指定してください。");
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sukima-draft-"));
+  const startedAt = Date.now();
+  try {
+    prepareTexts(np, tmpDir);
+    const { graph, hasAudio } = buildComposeGraph(np, { audio });
+
+    // 幅は偶数でないと yuv420p にできない
+    const w = Math.max(2, Math.round(Number(width) / 2) * 2);
+    const scaled = `${graph};[vout]scale=${w}:-2[dvout]`;
+
+    await ffmpeg([
+      "-hide_banner", "-nostdin", "-y",
+      ...np.sources.flatMap((s) => ["-i", s.abs]),
+      "-filter_complex", scaled,
+      "-map", "[dvout]",
+      ...(hasAudio ? ["-map", "[aout]"] : []),
+      "-t", n(np.canvas.duration),
+      ...encodeArgs({ crf, preset, hasAudio }),
+      outAbs,
+    ]);
+
+    const result = await probe(outAbs);
+    return {
+      output: toRelative(outAbs),
+      duration: result.duration,
+      resolution: `${result.width}x${result.height}`,
+      fps: np.canvas.fps,
+      sizeBytes: result.size,
+      elapsedMs: Date.now() - startedAt,
+      draft: true,
+    };
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+/**
  * 書き出さずに、指定時刻の合成結果を1枚の JPEG で返す。
  * 本番と同じグラフを通してから最後に trim するので、見た目は完成品と一致する。
  */

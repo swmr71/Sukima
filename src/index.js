@@ -6,9 +6,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
-import { renderProject } from "./compose.js";
+import { renderProject, renderProjectDraft } from "./compose.js";
 import { renderEdit } from "./edit.js";
 import { probe } from "./ffmpeg.js";
+import { applyPatch } from "./patch.js";
 import { buildTimeline, previewFrames } from "./preview.js";
 import { FIT_MODES } from "./project.js";
 import { DEFAULT_PROJECT, listProjects, readProject, restoreProject, writeProject } from "./store.js";
@@ -345,6 +346,78 @@ tool(
     const project = readProject(name);
     if (!project) throw new Error(`プロジェクト「${name}」が見つかりません`);
     return { name, project };
+  }
+);
+
+tool(
+  "patch_project",
+  {
+    title: "プロジェクトを部分的に直す",
+    description:
+      "保存済みプロジェクトの一部だけを書き換える。テロップを1行直すのに全体を送り直すと、" +
+      "関係ない部分を写し間違えるので、変えたいところが決まっているならこちらを使う。" +
+      "レイヤーは名前でも番号でも指定できる。values に null を入れるとその項目を消す（既定に戻る）。" +
+      "1つでも失敗したら何も変更しない。",
+    inputSchema: {
+      name: z.string().optional().describe(`プロジェクト名。既定 "${DEFAULT_PROJECT}"`),
+      ops: z
+        .array(z.record(z.any()))
+        .min(1)
+        .describe(
+          "変更内容の配列。" +
+            '{"op":"set_clip","layer":"テロップ","index":0,"values":{"text":"新しい文言","y":"h-200"}} / ' +
+            '{"op":"add_clip","layer":"ベース","clip":{...},"index":2} / ' +
+            '{"op":"remove_clip","layer":0,"index":1} / ' +
+            '{"op":"move_clip","layer":"ベース","index":0,"toLayer":"ワイプ"} / ' +
+            '{"op":"set_project","values":{"fadeOut":1}} / ' +
+            '{"op":"add_layer","name":"字幕"} / {"op":"remove_layer","layer":"字幕"} / ' +
+            '{"op":"rename_layer","layer":0,"name":"ベース"}'
+        ),
+    },
+  },
+  ({ name = DEFAULT_PROJECT, ops }) => {
+    const current = readProject(name);
+    if (!current) throw new Error(`プロジェクト「${name}」が見つかりません`);
+    const { project, applied } = applyPatch(current, ops);
+    const saved = writeProject(name, project);
+    return { ...saved, applied, project };
+  }
+);
+
+tool(
+  "preview_project",
+  {
+    title: "組んだ結果を見る",
+    description:
+      "保存済みプロジェクトを低画質で仮に書き出し、等間隔に抜いたコマを1枚の画像で返す。" +
+      "**書き出す前に、自分が組んだ合成が意図どおりか自分の目で確かめるために使う。**" +
+      "テロップが被写体に被っていないか、テロップの位置や尺が合っているかはここで分かる。" +
+      "preview_frame は素材1本を見る道具なので、合成結果を見たいときはこちらを使う。" +
+      "低画質・低 fps なので本番の書き出しよりずっと速い。",
+    inputSchema: {
+      name: z.string().optional().describe(`プロジェクト名。既定 "${DEFAULT_PROJECT}"`),
+      count: z.number().int().min(1).max(24).optional().describe("抜き出すコマ数。既定 6"),
+      columns: z.number().int().min(1).max(6).optional().describe("横に並べる数。既定 3"),
+      fps: z.number().min(1).max(30).optional().describe("下見の fps。既定 12。下げるほど速い"),
+      width: z.number().int().min(160).max(1920).optional().describe("下見の横幅。既定 480"),
+    },
+  },
+  async ({ name = DEFAULT_PROJECT, count = 6, columns = 3, fps = 12, width = 480 }) => {
+    const project = readProject(name);
+    if (!project) throw new Error(`プロジェクト「${name}」が見つかりません`);
+
+    const draft = await renderProjectDraft({ project, fps, width });
+    const sheet = await buildTimeline({ input: draft.output, count, columns, thumbWidth: 220 });
+    return {
+      name,
+      draft,
+      preview: {
+        grid: sheet.grid,
+        times: sheet.times,
+        note: "上の画像は下見の書き出しを等間隔に抜いたもの。本番より低画質なので、粗さは判断材料にしない",
+      },
+      images: [sheet.base64],
+    };
   }
 );
 

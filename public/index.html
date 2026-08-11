@@ -43,6 +43,7 @@
       <section class="stage">
         <div class="viewer" id="viewer">
           <img id="preview" alt="合成プレビュー" hidden />
+          <video id="draft-video" controls preload="metadata" hidden></video>
           <video id="result-video" controls preload="metadata" hidden></video>
           <div id="viewer-empty" class="empty">素材を選んで「＋ 動画」で置いてください</div>
         </div>
@@ -50,6 +51,7 @@
         <div class="viewer-bar">
           <div class="segmented">
             <button id="mode-preview" class="seg active" type="button">合成プレビュー</button>
+            <button id="mode-draft" class="seg" type="button" title="低画質で仮に書き出して、動きを確かめます">動きを見る</button>
             <button id="mode-result" class="seg" type="button" disabled>書き出し結果</button>
           </div>
           <span id="playhead-label" class="mono">0:00.0</span>

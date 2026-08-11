@@ -102,6 +102,20 @@ test("POST /api/render が書き出して結果を返す", async () => {
   assert.ok(fs.existsSync(path.join(workspace, "ui-out.mp4")));
 });
 
+test("POST /api/draft が下見を低画質で書き出す", async () => {
+  const res = await post("/api/draft", { project: uiProject, fps: 8, width: 240 });
+  assert.equal(res.status, 200);
+  const draft = await res.json();
+  assert.equal(draft.draft, true);
+  assert.equal(draft.resolution, "240x180");
+  assert.equal(draft.output, ".sukima/preview/draft.mp4");
+  assert.ok(fs.existsSync(path.join(workspace, ".sukima/preview/draft.mp4")));
+
+  // 素材一覧には混ざらない（.sukima の中なので）
+  const state = await (await fetch(`${base}/api/state`)).json();
+  assert.ok(!state.files.some((f) => f.path.includes(".sukima")), state.files.map((f) => f.path).join(", "));
+});
+
 test("壊れたプロジェクトは 400 とメッセージを返す", async () => {
   const res = await post("/api/render", {
     project: { layers: [{ clips: [{ type: "text", text: "字だけ", start: 0, end: 2 }] }] },

@@ -301,7 +301,8 @@ function buildClipNode(layer, clip, duration) {
 
   if (clip.type === "video") {
     const thumb = el("img", { className: "thumb", alt: "" });
-    thumb.src = `/api/thumb?input=${encodeURIComponent(clip.source)}&time=${clip.in}&width=160`;
+    // in を省いたクリップは頭から。undefined のまま送ると 400 で返ってサムネイルが出ない
+    thumb.src = `/api/thumb?input=${encodeURIComponent(clip.source)}&time=${clip.in ?? 0}&width=160`;
     node.append(thumb);
   }
   node.append(el("span", { className: "label", textContent: label }));
@@ -858,11 +859,47 @@ async function updatePreview() {
 
 function setMode(mode) {
   state.mode = mode;
-  $("mode-preview").classList.toggle("active", mode === "preview");
-  $("mode-result").classList.toggle("active", mode === "result");
+  for (const m of ["preview", "draft", "result"]) {
+    $(`mode-${m}`).classList.toggle("active", mode === m);
+  }
   $("preview").hidden = mode !== "preview" || !$("preview").src;
+  $("draft-video").hidden = mode !== "draft";
   $("result-video").hidden = mode !== "result";
   if (mode === "preview") schedulePreview();
+  if (mode === "draft") updateDraft();
+}
+
+/**
+ * 低画質・低 fps で仮に書き出して再生する。
+ * 静止画では分からないフェードの効き具合やテロップの出入りを、
+ * 本番の書き出しを待たずに確かめるため。
+ */
+let draftToken = 0;
+
+async function updateDraft() {
+  const project = buildProject();
+  if (allClips().filter((c) => c.type === "video").length === 0) {
+    $("preview-status").textContent = "動画クリップを置いてください";
+    return;
+  }
+
+  const token = ++draftToken;
+  $("preview-status").textContent = "下見を作っています…";
+  try {
+    const res = await postJson("/api/draft", { project, fps: 12, width: 480 });
+    const draft = await res.json();
+    if (token !== draftToken) return; // 追い越された
+
+    const video = $("draft-video");
+    video.src = `/api/video?input=${encodeURIComponent(draft.output)}&t=${Date.now()}`;
+    video.hidden = state.mode !== "draft";
+    $("viewer-empty").hidden = true;
+    $("preview-status").textContent =
+      `下見 ${draft.resolution} / ${draft.fps}fps（${(draft.elapsedMs / 1000).toFixed(1)}秒で作成）`;
+  } catch (err) {
+    if (token !== draftToken) return;
+    $("preview-status").textContent = `下見を作れません: ${err.message}`;
+  }
 }
 
 // ---- 書き出し ----
@@ -1037,6 +1074,7 @@ async function main() {
   });
 
   $("mode-preview").addEventListener("click", () => setMode("preview"));
+  $("mode-draft").addEventListener("click", () => setMode("draft"));
   $("mode-result").addEventListener("click", () => setMode("result"));
   $("render").addEventListener("click", renderProject);
 

@@ -51,7 +51,9 @@ test("ツールが一通り公開されている", async () => {
     "list_media",
     "list_projects",
     "load_project",
+    "patch_project",
     "preview_frame",
+    "preview_project",
     "preview_timeline",
     "probe_media",
     "render_project",
@@ -193,6 +195,67 @@ test("無い名前を指定したらエラーになる", async () => {
   });
   assert.equal(res.isError, true);
   assert.match(res.content[0].text, /見つかりません/);
+});
+
+test("patch_project で一部だけ直せる", async () => {
+  await client.callTool({
+    name: "save_project",
+    arguments: {
+      name: "patch-test",
+      project: {
+        layers: [
+          { name: "ベース", clips: [{ type: "video", source: "demo.mp4", start: 0, duration: 2 }] },
+          { name: "テロップ", clips: [{ type: "text", text: "仮の文言", start: 0, end: 2 }] },
+        ],
+      },
+    },
+  });
+
+  const res = await client.callTool({
+    name: "patch_project",
+    arguments: {
+      name: "patch-test",
+      ops: [{ op: "set_clip", layer: "テロップ", index: 0, values: { text: "決定稿", position: "top" } }],
+    },
+  });
+  assert.notEqual(res.isError, true, res.content[0].text);
+
+  const result = parse(res);
+  assert.equal(result.project.layers[1].clips[0].text, "決定稿");
+  assert.equal(result.project.layers[1].clips[0].position, "top");
+  // 触っていない側はそのまま
+  assert.equal(result.project.layers[0].clips[0].source, "demo.mp4");
+  assert.equal(result.applied.length, 1);
+
+  // 保存もされている
+  const loaded = parse(await client.callTool({ name: "load_project", arguments: { name: "patch-test" } }));
+  assert.equal(loaded.project.layers[1].clips[0].text, "決定稿");
+});
+
+test("patch_project の失敗は保存まで届かない", async () => {
+  const res = await client.callTool({
+    name: "patch_project",
+    arguments: { name: "patch-test", ops: [{ op: "set_clip", layer: "無いレイヤー", index: 0, values: {} }] },
+  });
+  assert.equal(res.isError, true);
+  assert.match(res.content[0].text, /という名前のレイヤーがありません/);
+
+  const loaded = parse(await client.callTool({ name: "load_project", arguments: { name: "patch-test" } }));
+  assert.equal(loaded.project.layers[1].clips[0].text, "決定稿");
+});
+
+test("preview_project が合成結果を画像で返す", async () => {
+  const res = await client.callTool({
+    name: "preview_project",
+    arguments: { name: "patch-test", count: 4, columns: 2, fps: 6, width: 240 },
+  });
+  assert.notEqual(res.isError, true, res.content[0].text);
+  assert.ok(res.content.some((c) => c.type === "image"), "プレビュー画像が添付されていない");
+
+  const result = parse(res);
+  assert.equal(result.preview.times.length, 4);
+  assert.equal(result.preview.grid, "2x2");
+  assert.equal(result.draft.draft, true);
 });
 
 test("作業フォルダを切り替えられる（許可された中だけ）", async () => {

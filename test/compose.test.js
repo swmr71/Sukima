@@ -11,7 +11,7 @@ process.env.SUKIMA_STATE_DIR = path.join(workspace, ".state"); // 実際の ~/.s
 
 const { ffmpeg, probe } = await import("../src/ffmpeg.js");
 const { normalizeProject } = await import("../src/project.js");
-const { buildComposeGraph, renderProject, renderProjectFrame } = await import("../src/compose.js");
+const { buildComposeGraph, renderProject, renderProjectDraft, renderProjectFrame } = await import("../src/compose.js");
 
 /** 素材1: 6秒・音声あり。素材2: 4秒・音声なし。 */
 before(async () => {
@@ -173,6 +173,23 @@ test("書き出さずに合成結果の1コマを取れる", async () => {
   const { jpeg, time } = await renderProjectFrame({ project: twoClips, time: 3.5, width: 320 });
   assert.equal(time, 3.5);
   assert.equal(jpeg.subarray(0, 2).toString("hex"), "ffd8");
+});
+
+test("下見は低画質・低 fps で書き出す", async () => {
+  const result = await renderProjectDraft({ project: twoClips, width: 320, fps: 8 });
+  assert.equal(result.output, ".sukima/preview/draft.mp4");
+  assert.equal(result.resolution, "320x180");
+  assert.equal(result.fps, 8);
+  assert.equal(result.draft, true);
+  assert.ok(Math.abs(result.duration - 5) < 0.3, `長さが変わっている: ${result.duration}`);
+
+  // 何度押しても上書きできる（毎回別名を作らない）
+  await renderProjectDraft({ project: twoClips, width: 320, fps: 8 });
+});
+
+test("下見は素材の fps を超えない", async () => {
+  const result = await renderProjectDraft({ project: twoClips, width: 160, fps: 60 });
+  assert.ok(result.fps <= 30, `素材より速くなっている: ${result.fps}`);
 });
 
 test("素材への上書きは拒否する", async () => {

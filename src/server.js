@@ -9,7 +9,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { renderProject, renderProjectFrame } from "./compose.js";
+import { renderProject, renderProjectDraft, renderProjectFrame } from "./compose.js";
 import { renderPreviewFrame } from "./edit.js";
 import { probe } from "./ffmpeg.js";
 import { listFontFiles, resolveFont } from "./fonts.js";
@@ -175,6 +175,13 @@ async function handle(req, res, url) {
 
   if (req.method === "POST" && url.pathname === "/api/render") {
     sendJson(res, 200, await renderProject(await readBody(req)));
+    return;
+  }
+
+  // 動きの確認用。低画質・低 fps なので、本番の書き出しを待たずに再生できる。
+  if (req.method === "POST" && url.pathname === "/api/draft") {
+    const { project, fps, width, audio } = await readBody(req);
+    sendJson(res, 200, await renderProjectDraft({ project, fps, width, audio }));
     return;
   }
 

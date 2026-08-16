@@ -167,8 +167,16 @@ index_media(input, interval: 15)
   コマ出しと保存の器を用意するだけで、中身の判断は他の機能と同じくAI(あなた)に委ねています。
 - **文字起こしはローカルで完結します。** この FFmpeg ビルドに組み込まれた `whisper` フィルタ（whisper.cpp）を使うので、
   音声を外部サービスへ送りません。ただし ggml 形式のモデルファイルが要り、`SUKIMA_WHISPER_MODEL` で指定します。
+
+  ```bash
+  # 例: base モデル（148MB、多言語）を取得する場合
+  curl -L -o ggml-base.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
+  ```
+
   モデルが無ければ、その旨を `note` で案内して画面の索引だけを作ります（エラーにはしません）。
   モデルは自動ではダウンロードしません（何十〜何百 MB かをネットワークから取ってくる操作になるため）。
+- **無音区間で「(音楽)」のような聞き取り違いが混じることがあります。** whisper 系モデルの既知のくせで、
+  ソフト側では防げません。`save_media_notes` の `transcript` で書き直せます。
 - **やり直しても書いた説明は消えません。** 同じ `time` のコマなら `mergeScenes` が保持します。
   `interval` を変えて時刻がずれた場合は、ずれた分だけ新規（`null`）になります。
 - 索引は動画そのものを含まないので、後述の「履歴と『戻る』」と同じく git 管理と相性が良いです。

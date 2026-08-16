@@ -22,16 +22,25 @@ export function isAvailable() {
   return modelPath() !== null;
 }
 
-/** whisper.cpp の JSON 出力を segments に変換する。形が想定と違えば生テキストにフォールバックする。 */
+/**
+ * ffmpeg の whisper フィルタの JSON 出力を segments に変換する。
+ *
+ * ひとかたまりの JSON ではなく、区切りが進むたびに1行ずつ書き足される
+ * `{"start":0,"end":5000,"text":"..."}` （ミリ秒）の並び（JSON Lines）。
+ * 区間が前後で少し重なることがあるが、そのまま並べてもナレーション作成には支障がない。
+ */
 function parseWhisperJson(raw) {
-  const data = JSON.parse(raw);
-  const entries = Array.isArray(data.transcription) ? data.transcription : [];
-  const segments = entries.map((e) => ({
-    start: Number(e.offsets?.from ?? 0) / 1000,
-    end: Number(e.offsets?.to ?? 0) / 1000,
-    text: String(e.text ?? "").trim(),
-  }));
-  return { segments, text: segments.map((s) => s.text).join("").trim() };
+  const segments = raw
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .map((e) => ({
+      start: Number(e.start ?? 0) / 1000,
+      end: Number(e.end ?? 0) / 1000,
+      text: String(e.text ?? "").trim(),
+    }));
+  return { segments, text: segments.map((s) => s.text).join(" ").trim() };
 }
 
 /**

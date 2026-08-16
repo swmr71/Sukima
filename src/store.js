@@ -2,8 +2,9 @@
  * プロジェクトの保存場所。
  *
  * MCP サーバーと Web UI は別プロセスなので、状態はメモリではなくファイルで共有する。
- * ワークスペース直下の `.sukima/` に `<名前>.json` として置き、
+ * SAVE_DIR（既定 ~/.sukima/projects）に `<名前>.json` として置き、
  * 変更は fs.watch で拾って UI に流す（→ AI の操作がそのまま画面に映る）。
+ * 素材の置き場所（ワークスペース）とは別で、常にこの1箇所に集約される。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -11,10 +12,9 @@ import path from "node:path";
 // history.js は projectDir() を使うので相互参照になるが、
 // どちらも実行時にしか呼ばないので初期化順の問題は起きない。
 import { commitProject } from "./history.js";
-import { getWorkspace } from "./workspace.js";
+import { SAVE_DIR } from "./workspace.js";
 
-/** 保存先はワークスペースの中。切り替えたらプロジェクトも一緒に切り替わる。 */
-export const projectDir = () => path.join(getWorkspace(), ".sukima");
+export const projectDir = () => SAVE_DIR;
 export const DEFAULT_PROJECT = "current";
 
 /** 名前はファイル名に使うので、パス区切りや妙な文字を弾く。 */
@@ -91,7 +91,7 @@ export function writeProject(name = DEFAULT_PROJECT, project, { newVersion = fal
 
   // 履歴は git 側に任せる。使えなくても保存は通す。
   const version = commitProject(name, { force: newVersion });
-  return { name, bytes: Buffer.byteLength(json), path: `.sukima/${name}.json`, version };
+  return { name, bytes: Buffer.byteLength(json), path: `${name}.json`, version };
 }
 
 /** 直前の内容に戻す。戻せなければ null。 */

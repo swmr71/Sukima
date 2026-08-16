@@ -48,6 +48,8 @@ before(async () => {
         ...process.env,
         SUKIMA_WORKSPACE: `${project};${library}`,
         SUKIMA_STATE_DIR: path.join(base, ".state"),
+        // 保存先はプロジェクト側。素材ライブラリとは別に、出力だけがここに落ちる。
+        SUKIMA_SAVE_DIR: project,
       },
     })
   );
@@ -120,6 +122,6 @@ test("プロジェクトを保存しても、素材そのものはプロジェ�
   assert.notEqual(saved.isError, true, saved.content[0].text);
 
   // 保存された JSON にはライブラリの絶対パスがそのまま入っている
-  const raw = JSON.parse(fs.readFileSync(path.join(project, ".sukima/分離テスト.json"), "utf8"));
+  const raw = JSON.parse(fs.readFileSync(path.join(project, "分離テスト.json"), "utf8"));
   assert.equal(raw.layers[0].clips[0].source, libraryClip);
 });

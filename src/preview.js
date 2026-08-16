@@ -176,8 +176,11 @@ async function tileFrames({ inAbs, times, columns, thumbWidth, save, info, input
 /**
  * 動画全体を等間隔にサンプリングして1枚のコンタクトシートにする。簡易タイムライン。
  */
-export async function buildTimeline({ input, count = 8, columns = 4, thumbWidth = 240, save }) {
-  const inAbs = resolveInput(input);
+export async function buildTimeline({ input, inAbs: givenAbs, count = 8, columns = 4, thumbWidth = 240, save }) {
+  // inAbs を渡せば resolveInput（許可フォルダ側）を経由しない。
+  // 書き出した直後の結果を自分で見返すときに使う——出力は SAVE_DIR にあり、
+  // 素材の許可フォルダとは別なので、resolveInput では読めないため。
+  const inAbs = givenAbs ?? resolveInput(input);
   const info = await probe(inAbs);
   if (!info.hasVideo) throw new Error(`映像トラックがありません: ${input}`);
   const duration = info.duration ?? 0;

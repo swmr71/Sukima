@@ -14,7 +14,6 @@ const el = (tag, props = {}, children = []) => {
 const LANE_LABEL_WIDTH = 164;
 
 const state = {
-  sources: [], // {path, sizeBytes}
   infoCache: new Map(), // path -> probe 結果
   positions: [],
   fitModes: [],
@@ -292,7 +291,8 @@ function layoutClips(duration) {
 }
 
 function buildClipNode(layer, clip, duration) {
-  const label = clip.type === "video" ? clip.source.split("/").pop() : clip.text;
+  // source は他の許可フォルダにある素材だと絶対パス（Windows なら \ 区切り）のこともある
+  const label = clip.type === "video" ? clip.source.split(/[/\\]/).pop() : clip.text;
   const node = el("div", {
     className: `clip ${clip.type}${state.selected?.clip === clip ? " selected" : ""}`,
     title: `${label}\n${fmt(clip.start)} 〜 ${fmt(clipEnd(clip))}`,
@@ -602,12 +602,17 @@ function renderInspectorValues() {
   }
 }
 
-// ---- 作業フォルダ ----
+// ---- 素材を探す ----
 //
-// ここで選んだフォルダは、サーバー側で「人が許可した場所」として扱われる。
-// AI（MCP）が自分で移れるのは、この許可済みフォルダとその中だけ。
+// 素材の読み取りは「許可フォルダ」の中ならどこでもよい（ワークスペースの切り替えという概念はもう無い）。
+// ここでブラウズして新しいフォルダを許可したり、動画ファイルを選んでそのままクリップに追加したりする。
 
-let browsing = null; // フォルダ選択ダイアログでいま見ている場所
+let browsing = null; // ダイアログでいま見ている場所
+
+const humanSize = (bytes) => {
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)}KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
+};
 
 async function showFolders(dir) {
   const error = $("folder-error");
@@ -617,6 +622,25 @@ async function showFolders(dir) {
     $("folder-input").value = data.path;
     error.textContent = "";
 
+    const grant = $("folder-grant");
+    grant.hidden = data.allowed;
+
+    const files = $("folder-files");
+    files.replaceChildren(
+      ...data.files.map((f) => {
+        const btn = el("button", {
+          type: "button",
+          textContent: `🎬 ${f.name}（${humanSize(f.sizeBytes)}）${f.indexed ? " ・索引あり" : ""}`,
+        });
+        btn.addEventListener("click", async () => {
+          $("folder-dialog").close();
+          await addVideoClip(f.path);
+          schedulePreview();
+        });
+        return el("li", {}, [btn]);
+      })
+    );
+
     const list = $("folder-list");
     list.replaceChildren();
     if (data.parent) {
@@ -625,12 +649,12 @@ async function showFolders(dir) {
       list.append(el("li", {}, [up]));
     }
     for (const folder of data.folders) {
-      const btn = el("button", { type: "button", textContent: `📁 ${folder.name}` });
+      const btn = el("button", { type: "button", textContent: `📁 ${folder.name}${folder.allowed ? "" : "（未許可）"}` });
       btn.addEventListener("click", () => showFolders(folder.path));
       list.append(el("li", {}, [btn]));
     }
-    if (data.folders.length === 0 && !data.parent) {
-      list.append(el("li", {}, [el("span", { className: "muted", textContent: "サブフォルダはありません" })]));
+    if (data.folders.length === 0 && !data.parent && data.files.length === 0) {
+      list.append(el("li", {}, [el("span", { className: "muted", textContent: "何もありません" })]));
     }
   } catch (err) {
     error.textContent = err.message;
@@ -638,7 +662,7 @@ async function showFolders(dir) {
 }
 
 async function openFolderDialog() {
-  const { workspace, roots } = await (await api("/api/workspace")).json();
+  const { roots } = await (await api("/api/state")).json();
 
   const rootsBox = $("folder-roots");
   rootsBox.replaceChildren();
@@ -648,44 +672,16 @@ async function openFolderDialog() {
     rootsBox.append(btn);
   }
 
-  await showFolders(workspace);
+  await showFolders(roots[0]);
   $("folder-dialog").showModal();
 }
 
-/**
- * フォルダが変われば素材もプロジェクトも別物になるので、丸ごと読み直す。
- * 人が選んだときと、AI が set_workspace で移ったときの両方から呼ばれる。
- */
-async function adoptWorkspace(workspace) {
-  $("workspace").textContent = workspace;
-  $("workspace").title = workspace;
-
-  await loadSources();
-  await refreshProjectList();
-  if (!(await loadProject().catch(() => false))) {
-    // 移った先に何も無いだけなので、空の状態を保存し返してはいけない
-    withoutSaving(() => {
-      state.project = { width: null, height: null, fps: null, background: "black", fadeIn: 0, fadeOut: 0, layers: [{ name: "レイヤー1", clips: [] }] };
-      state.selected = null;
-      state.activeLayer = null;
-      state.infoCache.clear();
-      lastSavedJson = null;
-      syncOutputInputs();
-      render();
-    });
-    $("preview").hidden = true;
-    $("viewer-empty").hidden = false;
-  }
-}
-
-async function applyFolder() {
+async function grantCurrentFolder() {
   const target = $("folder-input").value.trim() || browsing;
   try {
-    const data = await (await postJson("/api/workspace", { path: target })).json();
-    $("folder-dialog").close();
-    await adoptWorkspace(data.workspace);
-    // 保存表示はすぐ自動保存に上書きされるので、お知らせ欄の方に出す
-    $("preview-status").textContent = `作業フォルダを ${data.workspace} にしました`;
+    await postJson("/api/roots", { path: target });
+    $("preview-status").textContent = `${target} を許可フォルダに追加しました`;
+    await showFolders(target);
   } catch (err) {
     $("folder-error").textContent = err.message;
   }
@@ -862,14 +858,6 @@ function connectEvents() {
     schedulePreview();
     refreshProjectList();
   });
-
-  // AI が作業フォルダを移したら、画面も一緒に移る（追いかけないと編集が見えなくなる）
-  source.addEventListener("workspace", async (ev) => {
-    const { workspace } = JSON.parse(ev.data);
-    if ($("workspace").textContent === workspace) return;
-    await adoptWorkspace(workspace);
-    $("preview-status").textContent = `AI が作業フォルダを ${workspace} にしました`;
-  });
 }
 
 // ---- プレビュー ----
@@ -943,7 +931,7 @@ async function updateDraft() {
     if (token !== draftToken) return; // 追い越された
 
     const video = $("draft-video");
-    video.src = `/api/video?input=${encodeURIComponent(draft.output)}&t=${Date.now()}`;
+    video.src = `/api/output?path=${encodeURIComponent(draft.output)}&t=${Date.now()}`;
     video.hidden = state.mode !== "draft";
     $("viewer-empty").hidden = true;
     $("preview-status").textContent = draft.cached
@@ -975,10 +963,9 @@ async function renderProject() {
     status.textContent = `完成: ${result.output}（${result.duration}s / ${result.resolution}）`;
 
     const video = $("result-video");
-    video.src = `/api/video?input=${encodeURIComponent(result.output)}`;
+    video.src = `/api/output?path=${encodeURIComponent(result.output)}`;
     $("mode-result").disabled = false;
     setMode("result");
-    await loadSources();
   } catch (err) {
     status.className = "status error";
     status.textContent = err.message;
@@ -1008,17 +995,12 @@ function syncOutputInputs() {
   $("fps").value = state.project.fps ?? "";
 }
 
-async function loadSources() {
+async function loadState() {
   const data = await (await api("/api/state")).json();
-  state.sources = data.files;
   state.positions = data.positions;
   state.fitModes = data.fitModes;
-  $("workspace").textContent = data.workspace;
-  $("workspace").title = data.workspace;
-  $("source-select").replaceChildren(
-    el("option", { value: "", textContent: "素材を選ぶ…" }),
-    ...data.files.map((f) => el("option", { value: f.path, textContent: f.path }))
-  );
+  $("save-info").textContent = `保存先: ${data.saveDir}`;
+  $("save-info").title = `保存先フォルダ（プロジェクト・出力）: ${data.saveDir}\n許可フォルダ（素材）:\n${data.roots.join("\n")}`;
 }
 
 function bindOutputInputs() {
@@ -1062,20 +1044,12 @@ function bindShortcuts() {
 }
 
 async function main() {
-  await loadSources();
+  await loadState();
   bindOutputInputs();
   bindShortcuts();
   bindRulerScrub();
 
-  $("add-video").addEventListener("click", async () => {
-    const source = $("source-select").value;
-    if (!source) {
-      $("preview-status").textContent = "先に素材を選んでください";
-      return;
-    }
-    await addVideoClip(source);
-    schedulePreview();
-  });
+  $("add-video").addEventListener("click", openFolderDialog);
 
   $("add-text").addEventListener("click", () => {
     if (!allClips().some((c) => c.type === "video")) {
@@ -1101,8 +1075,7 @@ async function main() {
     if (!splitSelected()) $("preview-status").textContent = "再生ヘッドをクリップの内側に置いてください";
   });
 
-  $("workspace").addEventListener("click", openFolderDialog);
-  $("folder-apply").addEventListener("click", applyFolder);
+  $("folder-grant-btn").addEventListener("click", grantCurrentFolder);
   $("folder-cancel").addEventListener("click", () => $("folder-dialog").close());
   $("folder-go").addEventListener("click", () => showFolders($("folder-input").value.trim()));
   $("folder-input").addEventListener("keydown", (ev) => {

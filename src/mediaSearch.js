@@ -55,6 +55,29 @@ function snippetOf(index, terms) {
 }
 
 /**
+ * 索引の有無に関わらず、フォルダの中の素材をそのまま一覧する。
+ * Web UI の「＋ 動画」ダイアログが、いま見ているフォルダの中身を見せるのに使う
+ * （search_media の無条件検索は索引のあるものだけに絞ってしまうため、これとは別に用意する）。
+ */
+export function listMediaIn(dir) {
+  const abs = path.resolve(dir);
+  if (!isAllowed(abs)) throw new Error(`dir が許可フォルダの外を指しています: ${dir}`);
+  let entries;
+  try {
+    entries = fs.readdirSync(abs, { withFileTypes: true });
+  } catch (err) {
+    throw new Error(`フォルダを開けません: ${dir}（${err.code ?? err.message}）`);
+  }
+  return entries
+    .filter((e) => e.isFile() && !e.name.startsWith(".") && MEDIA_EXT.has(path.extname(e.name).toLowerCase()))
+    .map((e) => {
+      const full = path.join(abs, e.name);
+      return { path: full, name: e.name, sizeBytes: fs.statSync(full).size, indexed: Boolean(readMediaIndexAt(abs, e.name)) };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
  * query はスペース区切りのキーワードを AND 検索する（ファイル名・タグ・画面の説明・
  * 文字起こしのどこかに全部含まれていればよい、同じ項目に揃っている必要はない）。
  * tags は「これを全部持っていること」で絞り込む。

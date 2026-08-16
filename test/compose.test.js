@@ -6,8 +6,10 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "sukima-compose-test-"));
+const saveDir = path.join(workspace, ".save");
 process.env.SUKIMA_WORKSPACE = workspace;
 process.env.SUKIMA_STATE_DIR = path.join(workspace, ".state"); // 実際の ~/.sukima を汚さない
+process.env.SUKIMA_SAVE_DIR = saveDir; // 保存先も素材フォルダとは別に隔離する
 
 const { ffmpeg, probe } = await import("../src/ffmpeg.js");
 const { normalizeProject } = await import("../src/project.js");
@@ -165,7 +167,7 @@ test("複数ソースを実際に合成できる", async () => {
   assert.ok(Math.abs(result.duration - 5) < 0.3, `長さがおかしい: ${result.duration}`);
   assert.deepEqual(result.sources, ["a.mp4", "b.mp4"]);
 
-  const info = await probe(path.join(workspace, "composed.mp4"));
+  const info = await probe(path.join(saveDir, "composed.mp4"));
   assert.equal(info.hasAudio, true);
 });
 
@@ -286,7 +288,7 @@ test("クロスフェードを実際に書き出せる", async () => {
 
 test("下見は低画質・低 fps で書き出す", async () => {
   const result = await renderProjectDraft({ project: twoClips, width: 320, fps: 8 });
-  assert.equal(result.output, ".sukima/preview/draft.mp4");
+  assert.equal(result.output, "preview/draft.mp4");
   assert.equal(result.resolution, "320x180");
   assert.equal(result.fps, 8);
   assert.equal(result.draft, true);
@@ -333,8 +335,26 @@ test("下見は素材の fps を超えない", async () => {
 });
 
 test("素材への上書きは拒否する", async () => {
-  await assert.rejects(
-    () => renderProject({ project: twoClips, output: "a.mp4", overwrite: true }),
-    /素材と同じファイル/
-  );
+  // 保存先は素材フォルダとは別なので、通常は output で素材を踏むことはできない。
+  // それでも保存先と素材フォルダが一致してしまった場合の保険として、ガード自体は残っている。
+  // それを確かめるため、あえて両方を同じフォルダに向けた別プロセスで検証する。
+  const { execFileSync } = await import("node:child_process");
+  const script = `
+    const { renderProject } = await import(${JSON.stringify(new URL("../src/compose.js", import.meta.url).href)});
+    try {
+      await renderProject({
+        project: { layers: [{ clips: [{ type: "video", source: "a.mp4", start: 0, duration: 2 }] }] },
+        output: "a.mp4",
+        overwrite: true,
+      });
+      console.log("RESOLVED");
+    } catch (err) {
+      console.log(err.message);
+    }
+  `;
+  const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+    env: { ...process.env, SUKIMA_WORKSPACE: workspace, SUKIMA_SAVE_DIR: workspace },
+    encoding: "utf8",
+  });
+  assert.match(out, /素材と同じファイル/);
 });

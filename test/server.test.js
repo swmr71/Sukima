@@ -6,8 +6,10 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "sukima-server-"));
+const saveDir = path.join(workspace, ".save");
 process.env.SUKIMA_WORKSPACE = workspace;
 process.env.SUKIMA_STATE_DIR = path.join(workspace, ".state"); // 実際の ~/.sukima を汚さない
+process.env.SUKIMA_SAVE_DIR = saveDir; // 保存先も素材フォルダとは別に隔離する
 process.env.SUKIMA_PORT = "0"; // 空きポートを OS に選ばせる
 
 const { ffmpeg } = await import("../src/ffmpeg.js");
@@ -45,11 +47,18 @@ test("GET / が UI を返す", async () => {
   assert.match(await res.text(), /Sukima/);
 });
 
-test("GET /api/state がワークスペースの動画を返す", async () => {
+test("GET /api/state が許可フォルダと保存先を返す", async () => {
   const data = await (await fetch(`${base}/api/state`)).json();
-  assert.deepEqual(data.files.map((f) => f.path), ["sample.mp4"]);
+  assert.deepEqual(data.roots, [workspace]);
+  assert.equal(data.saveDir, saveDir);
   assert.ok(data.positions.includes("center"));
   assert.ok(data.fonts.length > 0);
+});
+
+test("GET /api/folders が素材フォルダの中身（サブフォルダとファイル）を返す", async () => {
+  const data = await (await fetch(`${base}/api/folders?path=${encodeURIComponent(workspace)}`)).json();
+  assert.equal(data.allowed, true);
+  assert.deepEqual(data.files.map((f) => f.name), ["sample.mp4"]);
 });
 
 test("GET /api/video が Range に応える", async () => {
@@ -89,7 +98,7 @@ test("POST /api/preview が合成を反映した1コマを返す", async () => {
   assert.ok((await res.arrayBuffer()).byteLength > 1000);
 });
 
-test("POST /api/render が書き出して結果を返す", async () => {
+test("POST /api/render が書き出して結果を返す。出力は保存先フォルダに落ちる", async () => {
   const res = await post("/api/render", {
     project: uiProject,
     output: "ui-out.mp4",
@@ -99,7 +108,13 @@ test("POST /api/render が書き出して結果を返す", async () => {
   const result = await res.json();
   assert.equal(result.output, "ui-out.mp4");
   assert.equal(result.layers.length, 3);
-  assert.ok(fs.existsSync(path.join(workspace, "ui-out.mp4")));
+  assert.ok(fs.existsSync(path.join(saveDir, "ui-out.mp4")));
+  assert.ok(!fs.existsSync(path.join(workspace, "ui-out.mp4")));
+});
+
+test("GET /api/output で書き出し結果を再生できる", async () => {
+  const res = await fetch(`${base}/api/output?path=ui-out.mp4`, { headers: { Range: "bytes=0-9" } });
+  assert.equal(res.status, 206);
 });
 
 test("POST /api/draft が下見を低画質で書き出す", async () => {
@@ -108,12 +123,8 @@ test("POST /api/draft が下見を低画質で書き出す", async () => {
   const draft = await res.json();
   assert.equal(draft.draft, true);
   assert.equal(draft.resolution, "240x180");
-  assert.equal(draft.output, ".sukima/preview/draft.mp4");
-  assert.ok(fs.existsSync(path.join(workspace, ".sukima/preview/draft.mp4")));
-
-  // 素材一覧には混ざらない（.sukima の中なので）
-  const state = await (await fetch(`${base}/api/state`)).json();
-  assert.ok(!state.files.some((f) => f.path.includes(".sukima")), state.files.map((f) => f.path).join(", "));
+  assert.equal(draft.output, "preview/draft.mp4");
+  assert.ok(fs.existsSync(path.join(saveDir, "preview/draft.mp4")));
 });
 
 test("壊れたプロジェクトは 400 とメッセージを返す", async () => {
@@ -125,7 +136,7 @@ test("壊れたプロジェクトは 400 とメッセージを返す", async () 
   assert.match((await res.json()).error, /映像クリップが1つもありません/);
 });
 
-test("不正な入力は 400 とメッセージを返す", async () => {
+test("許可フォルダの外への入力は 400 とメッセージを返す", async () => {
   const res = await fetch(`${base}/api/probe?input=../secret.mp4`);
   assert.equal(res.status, 400);
   assert.match((await res.json()).error, /許可フォルダの外/);
@@ -136,12 +147,33 @@ test("public の外は取れない", async () => {
   assert.equal(res.status, 404);
 });
 
+// ---- 素材フォルダの開放 ----
+
+test("POST /api/roots で新しいフォルダを許可できる", async () => {
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), "sukima-server-other-"));
+  const res = await post("/api/roots", { path: other });
+  assert.equal(res.status, 200);
+  const result = await res.json();
+  assert.equal(result.alreadyAllowed, false);
+  assert.ok(result.roots.includes(other));
+
+  const state = await (await fetch(`${base}/api/state`)).json();
+  assert.ok(state.roots.includes(other));
+  fs.rmSync(other, { recursive: true, force: true });
+});
+
+test("POST /api/roots は保存先フォルダを拒否する", async () => {
+  const res = await post("/api/roots", { path: saveDir });
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).error, /プロジェクトの保存先/);
+});
+
 // ---- プロジェクトの保存と同期 ----
 
 test("プロジェクトを保存して読み戻せる", async () => {
   const project = { layers: [{ name: "ベース", clips: [{ type: "video", source: "sample.mp4" }] }] };
   const saved = await (await post("/api/project", { name: "ui-test", project })).json();
-  assert.equal(saved.path, ".sukima/ui-test.json");
+  assert.equal(saved.path, "ui-test.json");
 
   const loaded = await (await fetch(`${base}/api/project?name=ui-test`)).json();
   assert.deepEqual(loaded.project, project);
@@ -212,42 +244,4 @@ test("プロジェクトを削除できる", async () => {
   await post("/api/project", { name: "消す対象", project: { layers: [] } });
   const res = await fetch(`${base}/api/project?name=消す対象`, { method: "DELETE" });
   assert.equal((await res.json()).deleted, true);
-});
-
-// ワークスペースを動かすので、これ以降にテストを足さない
-test("AI が作業フォルダを移すとブラウザに伝わる", async () => {
-  const sub = path.join(workspace, "サブ");
-  fs.mkdirSync(sub, { recursive: true });
-
-  const res = await fetch(`${base}/api/events`);
-  const reader = res.body.getReader();
-  await reader.read(); // 最初の retry 行
-
-  // MCP サーバー（別プロセス）が set_workspace した想定
-  const { execFileSync } = await import("node:child_process");
-  const script = `
-    const ws = await import(${JSON.stringify(new URL("../src/workspace.js", import.meta.url).href)});
-    ws.setWorkspace(process.argv[1]);
-  `;
-  setTimeout(() => {
-    execFileSync(process.execPath, ["--input-type=module", "-e", script, sub], { env: process.env });
-  }, 100);
-
-  const decoder = new TextDecoder();
-  let buffer = "";
-  const deadline = Date.now() + 5000;
-  while (Date.now() < deadline) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    if (buffer.includes("event: workspace")) break;
-  }
-  await reader.cancel();
-
-  assert.match(buffer, /event: workspace/);
-  assert.match(buffer, /サブ/);
-
-  // 見張る先も移っているので、移動後のフォルダへの保存が届く
-  const state = await (await fetch(`${base}/api/state`)).json();
-  assert.equal(state.workspace, sub);
 });

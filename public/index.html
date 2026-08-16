@@ -9,33 +9,34 @@
   <body>
     <header>
       <h1>Sukima</h1>
-      <select id="source-select" aria-label="追加する素材">
-        <option value="">素材を選ぶ…</option>
-      </select>
       <button id="add-video" class="ghost" type="button">＋ 動画</button>
       <button id="add-text" class="ghost" type="button">＋ テキスト</button>
       <button id="add-layer" class="ghost" type="button">＋ レイヤー</button>
       <button id="split" class="ghost" type="button" title="選択中のクリップを再生ヘッドで分割（S）">✂ 分割</button>
       <span class="spacer"></span>
       <span id="project-info" class="muted"></span>
-      <button id="workspace" class="ghost" type="button" title="作業フォルダを変える"></button>
+      <span id="save-info" class="muted mono" title=""></span>
     </header>
 
     <dialog id="folder-dialog">
-      <h2>作業フォルダを選ぶ</h2>
+      <h2>素材を探す</h2>
       <div class="folder-path">
         <input id="folder-input" type="text" aria-label="フォルダのパス" />
         <button id="folder-go" class="ghost" type="button">移動</button>
       </div>
       <div class="folder-roots">
-        <span class="muted">よく使う:</span>
+        <span class="muted">許可フォルダ:</span>
         <span id="folder-roots"></span>
       </div>
+      <p id="folder-grant" class="status" hidden>
+        このフォルダはまだ許可されていません。
+        <button id="folder-grant-btn" class="ghost" type="button">許可フォルダに追加する</button>
+      </p>
+      <ul id="folder-files" class="folder-list"></ul>
       <ul id="folder-list" class="folder-list"></ul>
       <p id="folder-error" class="status error"></p>
       <div class="row">
-        <button id="folder-cancel" class="ghost" type="button">やめる</button>
-        <button id="folder-apply" class="primary" type="button">このフォルダにする</button>
+        <button id="folder-cancel" class="ghost" type="button">閉じる</button>
       </div>
     </dialog>
 

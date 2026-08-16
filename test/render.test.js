@@ -9,8 +9,10 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "sukima-test-"));
+const saveDir = path.join(workspace, ".save");
 process.env.SUKIMA_WORKSPACE = workspace;
 process.env.SUKIMA_STATE_DIR = path.join(workspace, ".state"); // 実際の ~/.sukima を汚さない
+process.env.SUKIMA_SAVE_DIR = saveDir; // 保存先も素材フォルダとは別に隔離する
 
 const { ffmpeg, probe } = await import("../src/ffmpeg.js");
 const { renderEdit } = await import("../src/edit.js");
@@ -48,7 +50,7 @@ test("テキストとフェードを1パスで焼き込める", async () => {
   assert.ok(Math.abs(result.duration - 5) < 0.3, `長さが変わっている: ${result.duration}`);
   assert.equal(result.resolution, "320x240");
 
-  const info = await probe(path.join(workspace, "out/edited.mp4"));
+  const info = await probe(path.join(saveDir, "out/edited.mp4"));
   assert.equal(info.hasAudio, true);
 });
 
@@ -59,10 +61,10 @@ test("既存ファイルは overwrite なしでは上書きしない", async () 
   await renderEdit({ ...args, overwrite: true });
 });
 
-test("ワークスペースの外は触れない", async () => {
+test("保存先フォルダの外へは書き出せない", async () => {
   await assert.rejects(
     () => renderEdit({ input: "sample.mp4", output: "../escape.mp4", fadeIn: 0.2 }),
-    /ワークスペースの外/
+    /保存先フォルダの外/
   );
 });
 

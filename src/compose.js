@@ -17,7 +17,7 @@ import { ffmpeg, probe } from "./ffmpeg.js";
 import { buildDrawText, quote } from "./filters.js";
 import { normalizeProject } from "./project.js";
 import { normalizeTexts } from "./text.js";
-import { resolveInput, resolveInWorkspace, resolveOutput, toRelative } from "./workspace.js";
+import { resolveInput, resolveInSaveDir, resolveOutput, toRelative } from "./workspace.js";
 
 const n = (v) => String(Number(Number(v).toFixed(4)));
 
@@ -229,7 +229,7 @@ export async function renderProject({
  */
 export async function renderProjectDraft({
   project,
-  output = ".sukima/preview/draft.mp4",
+  output = "preview/draft.mp4",
   width = 480,
   fps = 12,
   crf = 34,
@@ -318,7 +318,7 @@ function draftKey(project, options) {
 
 function readDraftCache(output, key) {
   try {
-    const outAbs = resolveInWorkspace(output, { label: "output" });
+    const outAbs = resolveInSaveDir(output, { label: "output" });
     if (!fs.existsSync(outAbs)) return null;
     const saved = JSON.parse(fs.readFileSync(cachePath(outAbs), "utf8"));
     if (saved.key !== key) return null;

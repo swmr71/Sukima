@@ -13,6 +13,7 @@ import { ffmpeg } from "../src/ffmpeg.js";
 
 const serverPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "sukima-mcp-"));
+const saveDir = path.join(workspace, ".save");
 let client;
 
 const parse = (res) => JSON.parse(res.content[0].text);
@@ -30,7 +31,12 @@ before(async () => {
     new StdioClientTransport({
       command: process.execPath,
       args: [serverPath],
-      env: { ...process.env, SUKIMA_WORKSPACE: workspace, SUKIMA_STATE_DIR: path.join(workspace, ".state") },
+      env: {
+        ...process.env,
+        SUKIMA_WORKSPACE: workspace,
+        SUKIMA_STATE_DIR: path.join(workspace, ".state"),
+        SUKIMA_SAVE_DIR: saveDir,
+      },
     })
   );
 });
@@ -46,8 +52,8 @@ test("ツールが一通り公開されている", async () => {
     "add_fade",
     "add_text",
     "edit_video",
+    "get_config",
     "get_media_notes",
-    "get_workspace",
     "index_media",
     "list_fonts",
     "list_media",
@@ -64,13 +70,12 @@ test("ツールが一通り公開されている", async () => {
     "save_media_notes",
     "save_project",
     "search_media",
-    "set_workspace",
   ]);
 });
 
-test("list_media がワークスペースの動画を返す", async () => {
+test("list_media が既定の許可フォルダの動画を返す", async () => {
   const result = parse(await client.callTool({ name: "list_media", arguments: {} }));
-  assert.deepEqual(result.files.map((f) => f.path), ["demo.mp4"]);
+  assert.deepEqual(result.files.map((f) => f.path), [path.join(workspace, "demo.mp4")]);
   assert.equal(result.files[0].indexed, false);
 });
 
@@ -89,7 +94,7 @@ test("edit_video でテキストとフェードが焼き込める", async () => 
   assert.notEqual(res.isError, true, res.content[0].text);
   const result = parse(res);
   assert.equal(result.output, "edited.mp4");
-  assert.ok(fs.existsSync(path.join(workspace, "edited.mp4")));
+  assert.ok(fs.existsSync(path.join(saveDir, "edited.mp4")));
 
   // 出力を目で確かめられるよう、結果には画像が添えられている
   const img = res.content.find((c) => c.type === "image");
@@ -177,7 +182,7 @@ test("save_project で保存したものを load_project で読み戻せる", as
   };
   const saved = await client.callTool({ name: "save_project", arguments: { project, name: "mcp-test" } });
   assert.notEqual(saved.isError, true, saved.content[0].text);
-  assert.equal(parse(saved).path, ".sukima/mcp-test.json");
+  assert.equal(parse(saved).path, "mcp-test.json");
 
   const loaded = await client.callTool({ name: "load_project", arguments: { name: "mcp-test" } });
   assert.deepEqual(parse(loaded).project.layers[0].clips[0].source, "demo.mp4");
@@ -281,7 +286,7 @@ test("index_media が画面のコマと索引を作る", async () => {
 
   // 一覧にも索引ありと出る
   const media = parse(await client.callTool({ name: "list_media", arguments: {} }));
-  assert.equal(media.files.find((f) => f.path === "demo.mp4").indexed, true);
+  assert.equal(media.files.find((f) => f.path === path.join(workspace, "demo.mp4")).indexed, true);
 });
 
 test("save_media_notes で画面の説明を書き込める", async () => {
@@ -339,25 +344,23 @@ test("index_media は音声があってモデルが無ければ案内して画�
   assert.match(result.note, /文字起こしモデルが見つかりません/);
 });
 
-test("作業フォルダを切り替えられる（許可された中だけ）", async () => {
+test("get_config が許可フォルダと保存先を返す", async () => {
+  const result = parse(await client.callTool({ name: "get_config", arguments: {} }));
+  assert.deepEqual(result.readRoots, [fs.realpathSync(workspace)]);
+  assert.equal(result.saveDir, fs.realpathSync(saveDir));
+});
+
+test("list_media は root+dir でサブフォルダも見られる（作業フォルダの切り替えは不要）", async () => {
   const sub = path.join(workspace, "sub");
   fs.mkdirSync(sub, { recursive: true });
   fs.copyFileSync(path.join(workspace, "demo.mp4"), path.join(sub, "inner.mp4"));
 
-  const before = parse(await client.callTool({ name: "get_workspace", arguments: {} }));
-  assert.equal(before.workspace, fs.realpathSync(workspace));
+  const result = parse(await client.callTool({ name: "list_media", arguments: { dir: "sub" } }));
+  assert.deepEqual(result.files.map((f) => f.path), [path.join(workspace, "sub", "inner.mp4")]);
+});
 
-  const moved = await client.callTool({ name: "set_workspace", arguments: { path: "sub" } });
-  assert.notEqual(moved.isError, true, moved.content[0].text);
-
-  // 切り替え先の素材が見えるようになる
-  const media = parse(await client.callTool({ name: "list_media", arguments: {} }));
-  assert.deepEqual(media.files.map((f) => f.path), ["inner.mp4"]);
-
-  // 許可フォルダの外へは出られない
-  const denied = await client.callTool({ name: "set_workspace", arguments: { path: os.tmpdir() } });
-  assert.equal(denied.isError, true);
-  assert.match(denied.content[0].text, /許可されていません/);
-
-  await client.callTool({ name: "set_workspace", arguments: { path: ".." } });
+test("許可されていないフォルダを root に指定するとエラーになる", async () => {
+  const res = await client.callTool({ name: "list_media", arguments: { root: os.tmpdir() } });
+  assert.equal(res.isError, true);
+  assert.match(res.content[0].text, /許可フォルダの外/);
 });

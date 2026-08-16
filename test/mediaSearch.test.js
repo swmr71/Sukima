@@ -13,6 +13,7 @@ fs.mkdirSync(path.join(libraryRoot, "夏"), { recursive: true });
 
 process.env.SUKIMA_WORKSPACE = `${projectRoot};${libraryRoot}`;
 process.env.SUKIMA_STATE_DIR = path.join(base, "state");
+process.env.SUKIMA_SAVE_DIR = path.join(base, "save");
 
 fs.writeFileSync(path.join(projectRoot, "手元.mp4"), "x");
 fs.writeFileSync(path.join(libraryRoot, "夏", "海.mp4"), "x");
@@ -63,9 +64,9 @@ test("tags は全部持っているものだけに絞り込む", () => {
   assert.deepEqual(searchMedia({ tags: ["海", "無いタグ"] }).map((r) => r.path), []);
 });
 
-test("いまのワークスペースを跨いで探せる", () => {
-  // ワークスペースは projectRoot 側にしているが、libraryRoot の中身も見つかる
-  assert.equal(ws.getWorkspace(), projectRoot);
+test("複数の許可フォルダを跨いで探せる", () => {
+  // projectRoot と libraryRoot、両方が許可フォルダに入っているので両方から探せる
+  assert.deepEqual(ws.listRoots(), [projectRoot, libraryRoot]);
   const results = searchMedia({ query: "海" });
   assert.equal(results[0].root, libraryRoot);
 });

@@ -6,8 +6,10 @@ import path from "node:path";
 import { after, test } from "node:test";
 
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "sukima-history-"));
+const saveDir = path.join(workspace, ".save");
 process.env.SUKIMA_WORKSPACE = workspace;
 process.env.SUKIMA_STATE_DIR = path.join(workspace, ".state"); // 実際の ~/.sukima を汚さない
+process.env.SUKIMA_SAVE_DIR = saveDir; // 保存先も素材フォルダとは別に隔離する
 
 const history = await import("../src/history.js");
 const store = await import("../src/store.js");
@@ -77,22 +79,22 @@ gitTest("版を指定して読める", () => {
 
 gitTest("動画は履歴に入れない", () => {
   store.writeProject("除外確認", sample("x"));
-  const ignore = fs.readFileSync(path.join(workspace, ".sukima", ".gitignore"), "utf8");
+  const ignore = fs.readFileSync(path.join(saveDir, ".gitignore"), "utf8");
   for (const pattern of ["*.mp4", "preview/", "backup/"]) {
     assert.ok(ignore.includes(pattern), `${pattern} が除外されていない`);
   }
 });
 
-gitTest("履歴は .sukima の中だけで完結する", () => {
-  // ワークスペース側に .git を作らない（利用者のリポジトリを巻き込まないため）
-  assert.ok(fs.existsSync(path.join(workspace, ".sukima", ".git")));
+gitTest("履歴は保存先フォルダの中だけで完結する", () => {
+  // 素材フォルダ側に .git を作らない（利用者のリポジトリを巻き込まないため）
+  assert.ok(fs.existsSync(path.join(saveDir, ".git")));
   assert.ok(!fs.existsSync(path.join(workspace, ".git")));
 });
 
 test("履歴が無くても保存はできる", () => {
   // git が使えない環境でも編集を止めない、という前提の確認
   const saved = store.writeProject("git無し想定", sample("保存できる"));
-  assert.equal(saved.path, ".sukima/git無し想定.json");
+  assert.equal(saved.path, "git無し想定.json");
   assert.deepEqual(store.readProject("git無し想定"), sample("保存できる"));
 });
 

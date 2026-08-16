@@ -19,7 +19,7 @@ import { DEFAULT_PROJECT, listProjects, readProject, restoreProject, writeProjec
 import { isAvailable as isTranscribeAvailable, transcribe } from "./transcribe.js";
 import { listFontFiles, resolveFont } from "./fonts.js";
 import { POSITION_NAMES } from "./filters.js";
-import { getWorkspace, listRoots, resolveInput, resolveInWorkspace, setWorkspace, toRelative } from "./workspace.js";
+import { SAVE_DIR, listRoots, resolveInput, resolveInRoot, resolveInSaveDir } from "./workspace.js";
 
 const MEDIA_EXT = new Set([".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".mp3", ".wav", ".m4a", ".aac"]);
 
@@ -93,7 +93,7 @@ async function renderWithPreview({ preview = true, ...args }) {
   const result = await renderEdit(args);
   if (!preview) return result;
 
-  const sheet = await buildTimeline({ input: result.output, count: 6, columns: 3, thumbWidth: 220 });
+  const sheet = await buildTimeline({ inAbs: resolveInSaveDir(result.output), count: 6, columns: 3, thumbWidth: 220 });
   return {
     ...result,
     preview: { grid: sheet.grid, times: sheet.times, note: "上の画像は出力結果を等間隔に抜き出したもの" },
@@ -106,52 +106,42 @@ tool(
   {
     title: "動画ファイル一覧",
     description:
-      "ワークスペース内の動画・音声ファイルを一覧する。編集を始める前に、何が編集できるかを把握するために使う。",
+      "指定したフォルダの中の動画・音声ファイルを一覧する（サブフォルダは辿らない）。" +
+      "root を省くと、許可フォルダの1つ目の直下を見る。フォルダをまたいで探したいときは search_media を使う。",
     inputSchema: {
-      dir: z.string().optional().describe("ワークスペース内のサブディレクトリ。既定はルート"),
+      root: z.string().optional().describe("許可フォルダの絶対パス。省略すると1つ目の許可フォルダ"),
+      dir: z.string().optional().describe("root の中のサブディレクトリ。既定は root 自身"),
     },
   },
-  async ({ dir = "." }) => {
-    const abs = resolveInWorkspace(dir, { label: "dir" });
+  async ({ root, dir = "." }) => {
+    const abs = resolveInRoot(root, dir, { label: "dir" });
     if (!fs.existsSync(abs)) throw new Error(`ディレクトリが見つかりません: ${dir}`);
     const files = fs
       .readdirSync(abs, { withFileTypes: true })
       .filter((e) => e.isFile() && MEDIA_EXT.has(path.extname(e.name).toLowerCase()))
       .map((e) => {
         const full = path.join(abs, e.name);
-        const rel = toRelative(full);
-        return { path: rel, sizeBytes: fs.statSync(full).size, indexed: hasMediaIndex(rel) };
+        return { path: full, sizeBytes: fs.statSync(full).size, indexed: hasMediaIndex(full) };
       });
-    return { workspace: getWorkspace(), dir, count: files.length, files };
+    return { root: root ?? listRoots()[0], dir, count: files.length, files };
   }
 );
 
 tool(
-  "get_workspace",
+  "get_config",
   {
-    title: "いまの作業フォルダ",
+    title: "許可フォルダと保存先",
     description:
-      "編集の対象になっているフォルダと、切り替え先に選べるフォルダを返す。指定された動画が見つからないときは、まずこれで場所を確認する。",
+      "素材を読める許可フォルダの一覧と、プロジェクト・出力の保存先を返す。" +
+      "指定した動画が見つからないときは、まずこれで許可フォルダを確認する。" +
+      "許可フォルダを増やせるのは人だけ（Web UI から）。AI からは増やせない。",
     inputSchema: {},
   },
   () => ({
-    workspace: getWorkspace(),
-    allowedRoots: listRoots(),
-    note: "allowedRoots とその中のフォルダにだけ切り替えられます",
+    readRoots: listRoots(),
+    saveDir: SAVE_DIR,
+    note: "読み取りは readRoots の中ならどこでもよい。書き込み（保存・書き出し）は常に saveDir の中。",
   })
-);
-
-tool(
-  "set_workspace",
-  {
-    title: "作業フォルダを切り替える",
-    description:
-      "編集対象のフォルダを切り替える。切り替えられるのは、起動時に許可されたフォルダ（get_workspace の allowedRoots）とその中だけ。それ以外の場所を使いたい場合は、利用者に Web UI から選んでもらうか SUKIMA_WORKSPACE への追加を頼むこと。",
-    inputSchema: {
-      path: z.string().describe("切り替え先のフォルダ（絶対パス、または今のワークスペースからの相対パス）"),
-    },
-  },
-  ({ path: dir }) => ({ workspace: setWorkspace(dir), allowedRoots: listRoots() })
 );
 
 tool(
@@ -160,7 +150,7 @@ tool(
     title: "動画情報の取得",
     description:
       "動画の長さ・解像度・fps・音声の有無を調べる。テキストの表示時間やフェード秒数を決める前に必ず確認する。",
-    inputSchema: { input: z.string().describe("動画ファイルパス（許可フォルダの中なら、いまのワークスペースの外でもよい）") },
+    inputSchema: { input: z.string().describe("動画ファイルパス（許可フォルダの中ならどこでもよい）") },
   },
   async ({ input }) => ({ input, ...(await probe(resolveInput(input))) })
 );
@@ -174,10 +164,10 @@ tool(
       "interval 秒ごとに区切った画面をコンタクトシートで返すので、見た内容を save_media_notes で書き添える。" +
       "音声の文字起こしモデルが用意されていれば（SUKIMA_WHISPER_MODEL）自動でここに入る。" +
       "既に索引があれば、書いた説明とタグを保持したまま作り直す。" +
-      "索引は素材のあるフォルダ（いまのワークスペースとは限らない）の .sukima/media/ に保存され、" +
-      "search_media で横断検索できるようになる。input は許可されているフォルダなら現在のワークスペースの外でもよい。",
+      "索引は素材のあるフォルダの .sukima/media/ に保存され、" +
+      "search_media で横断検索できるようになる。input は許可フォルダの中ならどこでもよい。",
     inputSchema: {
-      input: z.string().describe("動画ファイルパス（許可フォルダの中なら、いまのワークスペースの外でもよい）"),
+      input: z.string().describe("動画ファイルパス（許可フォルダの中ならどこでもよい）"),
       interval: z.number().positive().max(300).optional().describe("画面を区切る間隔（秒）。既定 15"),
       transcribe: z.boolean().optional().describe("音声の文字起こしを試みるか。既定 true（モデルが無ければ自動でスキップ）"),
       language: z.string().optional().describe("文字起こしの言語。既定 ja（auto で自動検出）"),
@@ -239,7 +229,7 @@ tool(
       "scenes は time が一致するものだけ更新する（無い time を渡すとエラーになる）。" +
       "tags は search_media で横断検索するときの手がかりになる（「海」「インタビュー」など自由に付けてよい）。",
     inputSchema: {
-      input: z.string().describe("動画ファイルパス（許可フォルダの中なら、いまのワークスペースの外でもよい）"),
+      input: z.string().describe("動画ファイルパス（許可フォルダの中ならどこでもよい）"),
       scenes: z
         .array(z.object({ time: z.number(), description: z.string() }))
         .optional()
@@ -280,7 +270,7 @@ tool(
   {
     title: "素材の索引を読む",
     description: "index_media で作った索引（画面の説明・タグ・文字起こし）を画像なしで読む。ナレーションを書くときに使う。",
-    inputSchema: { input: z.string().describe("動画ファイルパス（許可フォルダの中なら、いまのワークスペースの外でもよい）") },
+    inputSchema: { input: z.string().describe("動画ファイルパス（許可フォルダの中ならどこでもよい）") },
   },
   ({ input }) => {
     const index = readMediaIndex(input);
@@ -295,7 +285,7 @@ tool(
     title: "素材をキーワードで横断検索する（メディアライブラリ）",
     description:
       "許可されているフォルダ全体から、ファイル名・タグ・画面の説明・文字起こしをキーワードで探す。" +
-      "「海のカット」のように内容で探したいときに使う。プロジェクト（いまのワークスペース）を跨いで探せる。" +
+      "「海のカット」のように内容で探したいときに使う。プロジェクト（保存先）とは別の場所にある素材も探せる。" +
       "query は空白区切りで AND 検索する。query も tags も省略すると、索引のある素材（内容が分かっている素材）を一覧する。" +
       "内容まで検索できるのは index_media で索引を作った素材だけ。索引が無い素材はファイル名だけで一致する。" +
       "見つけたら、その root と path から絶対パスを組み立ててプロジェクトの source にそのまま使える。",
@@ -340,8 +330,8 @@ tool(
     description:
       "動画にテキストを焼き込む。複数のテキストを別々の時間・位置に置ける。各テキスト単位のふわっとしたフェードにも対応。",
     inputSchema: {
-      input: z.string().describe("入力動画（許可フォルダの中なら、いまのワークスペースの外でもよい）"),
-      output: z.string().describe("出力動画（ワークスペース内の相対パス）"),
+      input: z.string().describe("入力動画（許可フォルダの中ならどこでもよい）"),
+      output: z.string().describe("出力動画（保存先フォルダ内の相対パス）"),
       texts: z.array(textSchema).min(1).describe("載せるテキストのリスト"),
       ...encodeSchema,
     },
@@ -356,8 +346,8 @@ tool(
     description:
       "動画の頭と尻にフェードを付ける。音声トラックがあれば音も一緒にフェードする（audioFade: false で映像だけ）。",
     inputSchema: {
-      input: z.string().describe("入力動画（許可フォルダの中なら、いまのワークスペースの外でもよい）"),
-      output: z.string().describe("出力動画（ワークスペース内の相対パス）"),
+      input: z.string().describe("入力動画（許可フォルダの中ならどこでもよい）"),
+      output: z.string().describe("出力動画（保存先フォルダ内の相対パス）"),
       fadeIn: z.number().min(0).optional().describe("冒頭のフェードイン秒数。既定 0"),
       fadeOut: z.number().min(0).optional().describe("末尾のフェードアウト秒数。既定 0"),
       fadeColor: z.string().optional().describe("フェードの色。既定 black（white なども可）"),
@@ -378,8 +368,8 @@ tool(
     description:
       "テキストの焼き込みと全体のフェードを1回のエンコードで適用する。両方やりたいときは add_text と add_fade を続けて呼ぶより、こちらの方が速く画質も落ちない。",
     inputSchema: {
-      input: z.string().describe("入力動画（許可フォルダの中なら、いまのワークスペースの外でもよい）"),
-      output: z.string().describe("出力動画（ワークスペース内の相対パス）"),
+      input: z.string().describe("入力動画（許可フォルダの中ならどこでもよい）"),
+      output: z.string().describe("出力動画（保存先フォルダ内の相対パス）"),
       texts: z.array(textSchema).optional().describe("載せるテキストのリスト（省略可）"),
       fadeIn: z.number().min(0).optional().describe("冒頭のフェードイン秒数。既定 0"),
       fadeOut: z.number().min(0).optional().describe("末尾のフェードアウト秒数。既定 0"),
@@ -396,7 +386,7 @@ const videoClipSchema = z.object({
   source: z
     .string()
     .describe(
-      "素材の動画ファイル。ワークスペース内の相対パスの他、許可フォルダの中なら絶対パスでもよい" +
+      "素材の動画ファイル。SUKIMA_WORKSPACE の1つ目のフォルダ内なら相対パス、それ以外の許可フォルダなら絶対パス" +
         "（search_media で見つけた root+path から組み立てれば、プロジェクトの外にある素材をそのまま使える）"
     ),
   start: z.number().min(0).optional().describe("完成品の中でこのクリップが始まる時刻（秒）。既定 0"),
@@ -448,7 +438,7 @@ tool(
     inputSchema: {
       project: projectSchema.optional().describe("合成の設計図。name を指定する場合は省略できる"),
       name: z.string().optional().describe("保存済みプロジェクトの名前（project の代わりに使う）"),
-      output: z.string().describe("出力動画（ワークスペース内の相対パス）"),
+      output: z.string().describe("出力動画（保存先フォルダ内の相対パス）"),
       ...encodeSchema,
     },
   },
@@ -463,7 +453,7 @@ tool(
 
     const result = await renderProject(args);
     if (!preview) return result;
-    const sheet = await buildTimeline({ input: result.output, count: 8, columns: 4, thumbWidth: 220 });
+    const sheet = await buildTimeline({ inAbs: resolveInSaveDir(result.output), count: 8, columns: 4, thumbWidth: 220 });
     return {
       ...result,
       preview: { grid: sheet.grid, times: sheet.times, note: "上の画像は合成結果を等間隔に抜き出したもの" },
@@ -477,7 +467,7 @@ tool(
   {
     title: "プロジェクトを保存",
     description:
-      "編集中のプロジェクトをワークスペースに保存する。Web UI（npm run ui）を開いていれば、保存した内容がその場で画面に反映される。書き出す前の下組みを人間に見せたいときや、続きを後で編集したいときに使う。",
+      "編集中のプロジェクトを保存先フォルダに保存する。Web UI（npm run ui）を開いていれば、保存した内容がその場で画面に反映される。書き出す前の下組みを人間に見せたいときや、続きを後で編集したいときに使う。",
     inputSchema: {
       project: projectSchema.describe("保存する設計図"),
       name: z
@@ -567,7 +557,7 @@ tool(
     if (!project) throw new Error(`プロジェクト「${name}」が見つかりません`);
 
     const draft = await renderProjectDraft({ project, fps, width });
-    const sheet = await buildTimeline({ input: draft.output, count, columns, thumbWidth: 220 });
+    const sheet = await buildTimeline({ inAbs: resolveInSaveDir(draft.output), count, columns, thumbWidth: 220 });
     return {
       name,
       draft,
@@ -644,7 +634,7 @@ tool(
   "list_projects",
   {
     title: "保存済みプロジェクト一覧",
-    description: "ワークスペースに保存されているプロジェクトを新しい順に一覧する。",
+    description: "保存先フォルダに保存されているプロジェクトを新しい順に一覧する。",
     inputSchema: {},
   },
   () => ({ projects: listProjects() })
@@ -657,11 +647,11 @@ tool(
     description:
       "動画全体を等間隔に抜き出した1枚のコンタクトシート（簡易タイムライン）を画像で返す。どの時間に何が写っているかを掴んでから、テキストの表示区間やフェード秒数を決めるために使う。",
     inputSchema: {
-      input: z.string().describe("入力動画（許可フォルダの中なら、いまのワークスペースの外でもよい）"),
+      input: z.string().describe("入力動画（許可フォルダの中ならどこでもよい）"),
       count: z.number().int().min(2).max(24).optional().describe("抜き出すコマ数。既定 8"),
       columns: z.number().int().min(1).max(8).optional().describe("横に並べる数。既定 4"),
       thumbWidth: z.number().int().min(80).max(640).optional().describe("1コマの幅 px。既定 240"),
-      save: z.string().optional().describe("画像をワークスペースに保存する場合のパス（例 timeline.jpg）"),
+      save: z.string().optional().describe("画像を保存先フォルダに保存する場合のパス（例 timeline.jpg）"),
     },
   },
   async (args) => {
@@ -677,10 +667,10 @@ tool(
     description:
       "指定した時刻のフレームを画像で返す。テキストの位置や色、フェードの効き具合を実際に目で確認して、必要なら数値を直すために使う。",
     inputSchema: {
-      input: z.string().describe("入力動画（許可フォルダの中なら、いまのワークスペースの外でもよい）"),
+      input: z.string().describe("入力動画（許可フォルダの中ならどこでもよい）"),
       times: z.array(z.number().min(0)).min(1).max(6).optional().describe("見たい時刻（秒）のリスト。既定は真ん中1枚"),
       width: z.number().int().min(160).max(1280).optional().describe("画像の幅 px。既定 480"),
-      save: z.string().optional().describe("画像をワークスペースに保存する場合のパス（例 check.jpg）"),
+      save: z.string().optional().describe("画像を保存先フォルダに保存する場合のパス（例 check.jpg）"),
     },
   },
   async (args) => {
@@ -695,4 +685,4 @@ tool(
 
 const transport = new StdioServerTransport();
 await server.connect(transport);
-console.error(`sukima MCP server 起動。ワークスペース: ${getWorkspace()}`);
+console.error(`sukima MCP server 起動。保存先: ${SAVE_DIR} / 素材の許可フォルダ: ${listRoots().join(", ")}`);

@@ -1,8 +1,8 @@
 /**
  * プロジェクトの履歴。
  *
- * 保存のたびに `.sukima/` の中の git へ記録する。
- * ワークスペースが git 管理下かどうかとは無関係の、独立したリポジトリを掘る。
+ * 保存のたびに SAVE_DIR（プロジェクトの保存先）の中の git へ記録する。
+ * 素材フォルダが git 管理下かどうかとは無関係の、独立したリポジトリ。
  * 動画は入れない（履歴に数百 MB を積むため）。JSON だけを追う。
  *
  * git が無い環境でも編集は続けられるべきなので、
@@ -61,7 +61,7 @@ export function isAvailable() {
   }
 }
 
-/** `.sukima/` を独立した git リポジトリにする。既にあれば何もしない。 */
+/** SAVE_DIR を独立した git リポジトリにする。既にあれば何もしない。 */
 function ensureRepo() {
   const dir = projectDir();
   fs.mkdirSync(dir, { recursive: true });

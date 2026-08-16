@@ -5,8 +5,10 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "sukima-preview-test-"));
+const saveDir = path.join(workspace, ".save");
 process.env.SUKIMA_WORKSPACE = workspace;
 process.env.SUKIMA_STATE_DIR = path.join(workspace, ".state"); // 実際の ~/.sukima を汚さない
+process.env.SUKIMA_SAVE_DIR = saveDir; // 保存先も素材フォルダとは別に隔離する
 
 const { ffmpeg } = await import("../src/ffmpeg.js");
 const { buildTimeline, formatTime, previewFrames, sampleTimes } = await import("../src/preview.js");
@@ -54,7 +56,7 @@ test("preview_frame は指定時刻の画像を返し、保存もできる", asy
   assert.deepEqual(result.frames.map((f) => f.time), [1, 4.5]);
   assert.deepEqual(result.saved, ["shots/check-0.jpg", "shots/check-1.jpg"]);
   for (const f of result.frames) assert.ok(f.base64.length > 500);
-  assert.ok(fs.existsSync(path.join(workspace, "shots/check-1.jpg")));
+  assert.ok(fs.existsSync(path.join(saveDir, "shots/check-1.jpg")));
 });
 
 test("preview_frame は時刻を省略すると真ん中を返す", async () => {

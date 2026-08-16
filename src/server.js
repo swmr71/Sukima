@@ -16,11 +16,11 @@ import { listFontFiles, resolveFont } from "./fonts.js";
 import { POSITION_NAMES } from "./filters.js";
 import { FIT_MODES } from "./project.js";
 import { listVersions, readPreviousVersion, readVersion } from "./history.js";
+import { listMediaIn, searchMedia } from "./mediaSearch.js";
 import { DEFAULT_PROJECT, deleteProject, listProjects, readProject, watchProjects, writeProject } from "./store.js";
-import { getWorkspace, listFolders, listRoots, resolveInput, setWorkspace, toRelative, watchWorkspace } from "./workspace.js";
+import { SAVE_DIR, grantRoot, isAllowed, listFolders, listRoots, resolveInSaveDir, resolveInput } from "./workspace.js";
 
 const PUBLIC_DIR = fileURLToPath(new URL("../public/", import.meta.url));
-const MEDIA_EXT = new Set([".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"]);
 const MAX_BODY = 1024 * 1024;
 
 const MIME = {
@@ -69,27 +69,6 @@ function readBody(req) {
   });
 }
 
-/** ワークスペース内の動画を再帰的に探す（深さは控えめに）。 */
-function findMedia(dir = getWorkspace(), depth = 0) {
-  if (depth > 2) return [];
-  let entries;
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  const out = [];
-  for (const e of entries) {
-    if (e.name.startsWith(".") || e.name === "node_modules") continue;
-    const full = path.join(dir, e.name);
-    if (e.isDirectory()) out.push(...findMedia(full, depth + 1));
-    else if (MEDIA_EXT.has(path.extname(e.name).toLowerCase())) {
-      out.push({ path: toRelative(full), sizeBytes: fs.statSync(full).size });
-    }
-  }
-  return out.sort((a, b) => a.path.localeCompare(b.path));
-}
-
 /** 動画を Range 対応で流す。これがないとブラウザでシークできない。 */
 function streamVideo(req, res, absPath) {
   const stat = fs.statSync(absPath);
@@ -135,8 +114,8 @@ async function handle(req, res, url) {
 
   if (req.method === "GET" && url.pathname === "/api/state") {
     sendJson(res, 200, {
-      workspace: getWorkspace(),
-      files: findMedia(),
+      saveDir: SAVE_DIR,
+      roots: listRoots(),
       positions: POSITION_NAMES,
       fitModes: FIT_MODES,
       defaultFont: path.basename(resolveFont()),
@@ -152,6 +131,12 @@ async function handle(req, res, url) {
 
   if (req.method === "GET" && url.pathname === "/api/video") {
     streamVideo(req, res, resolveInput(q.get("input")));
+    return;
+  }
+
+  // 書き出し結果・下見は SAVE_DIR 側にあるので、素材用の /api/video とは別の経路で読む。
+  if (req.method === "GET" && url.pathname === "/api/output") {
+    streamVideo(req, res, resolveInSaveDir(q.get("path"), { label: "path" }));
     return;
   }
 
@@ -231,26 +216,32 @@ async function handle(req, res, url) {
     return;
   }
 
-  // ---- 作業フォルダ ----
-
-  if (req.method === "GET" && url.pathname === "/api/workspace") {
-    sendJson(res, 200, { workspace: getWorkspace(), roots: listRoots() });
-    return;
-  }
+  // ---- 素材を探す ----
 
   // フォルダを選ぶための一覧。ブラウザを触っているのは本人なので、どこでも辿れてよい。
+  // 中の動画・音声ファイルも一緒に返すので、「＋ 動画」のダイアログはこれ1本で足りる。
   if (req.method === "GET" && url.pathname === "/api/folders") {
-    sendJson(res, 200, listFolders(q.get("path") || getWorkspace()));
+    const dir = q.get("path") || listRoots()[0];
+    const data = listFolders(dir);
+    const allowed = isAllowed(dir);
+    const files = allowed ? listMediaIn(dir) : [];
+    sendJson(res, 200, { ...data, allowed, files });
     return;
   }
 
-  // UI からの切り替えは trusted 扱い。選んだフォルダは以後 AI にも開放される。
-  if (req.method === "POST" && url.pathname === "/api/workspace") {
+  // 新しいフォルダを素材として開放する（人がブラウザで操作している前提）。
+  // 以後 AI にも開放される。「作業フォルダに切り替える」という概念はもう無い。
+  if (req.method === "POST" && url.pathname === "/api/roots") {
     const { path: dir } = await readBody(req);
-    const workspace = setWorkspace(dir, { trusted: true });
-    rewatch();
-    broadcast("workspace", { workspace });
-    sendJson(res, 200, { workspace, roots: listRoots(), files: findMedia() });
+    const result = grantRoot(dir);
+    sendJson(res, 200, result);
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/search") {
+    sendJson(res, 200, {
+      results: searchMedia({ query: q.get("query") || undefined, root: q.get("root") || undefined }),
+    });
     return;
   }
 
@@ -301,31 +292,18 @@ const server = http.createServer((req, res) => {
 const port = Number(process.env.SUKIMA_PORT || 5173);
 const host = process.env.SUKIMA_HOST || "127.0.0.1";
 
-let stopWatching = null;
-let stopWatchingWorkspace = null;
-
-/** ワークスペースが変わったら、監視対象のフォルダも張り替える。 */
-function rewatch() {
-  stopWatching?.();
-  stopWatching = watchProjects((name) => broadcast("project", { name }));
-}
+// 保存先（SAVE_DIR）は起動後に変わらないので、監視は1回張るだけでよい
+// （以前は「作業フォルダの切り替え」に合わせて張り直していたが、その概念自体が無くなった）。
+const stopWatching = watchProjects((name) => broadcast("project", { name }));
 
 server.listen(port, host, () => {
-  // ファイル監視はサーバーが立ってから。MCP 側の保存もここで拾う。
-  rewatch();
-  // AI が set_workspace で移ったときも、見張る先を移して画面に知らせる。
-  // これが無いと、AI は別のフォルダに書いているのに UI は元のフォルダを見続ける。
-  stopWatchingWorkspace = watchWorkspace((workspace) => {
-    rewatch();
-    broadcast("workspace", { workspace });
-  });
   console.log(`Sukima UI: http://${host}:${port}`);
-  console.log(`ワークスペース: ${getWorkspace()}`);
+  console.log(`保存先: ${SAVE_DIR}`);
+  console.log(`素材の許可フォルダ: ${listRoots().join(", ")}`);
 });
 
 server.on("close", () => {
-  stopWatching?.();
-  stopWatchingWorkspace?.();
+  stopWatching();
   for (const res of clients) res.end();
   clients.clear();
 });

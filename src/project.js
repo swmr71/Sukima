@@ -16,9 +16,13 @@
  * transition を付けると、その秒数だけ手前に食い込ませて重ね、
  * 重なった分をフェードインさせる（＝クロスフェード）。
  * 位置を計算で出すので、尺を変えても以降のクリップが勝手に付いてくる。
+ *
+ * source はいまのワークスペースの外（別の許可フォルダ）にある素材も指せる。
+ * プロジェクトの置き場所と素材の置き場所を分けたいので、読み取りはワークスペースに閉じない
+ * （resolveInput 参照）。ワークスペース内なら相対パス、外なら絶対パスとして保存される。
  */
 import { probe } from "./ffmpeg.js";
-import { resolveInput, toRelative } from "./workspace.js";
+import { resolveInput, toSourcePath } from "./workspace.js";
 
 export const FIT_MODES = ["contain", "cover", "stretch"];
 
@@ -45,7 +49,7 @@ async function collectSources(layers) {
       const abs = resolveInput(clip.source);
       const info = await probe(abs);
       if (!info.hasVideo) throw new Error(`映像トラックがありません: ${clip.source}`);
-      byPath.set(clip.source, { index: byPath.size, path: toRelative(abs), abs, info });
+      byPath.set(clip.source, { index: byPath.size, path: toSourcePath(abs), abs, info });
     }
   }
   return byPath;

@@ -172,6 +172,9 @@ export function watchWorkspace(onChange, { debounceMs = 120 } = {}) {
 /** 許可フォルダのどれかの中か。 */
 export const isAllowed = (abs) => listRoots().some((root) => isInside(root, path.resolve(abs)));
 
+/** abs を含んでいる許可フォルダそのもの（無ければ null）。素材の索引をどこに置くか決めるのに使う。 */
+export const rootOf = (abs) => listRoots().find((root) => isInside(root, path.resolve(abs))) ?? null;
+
 /**
  * ワークスペースを切り替える。
  * trusted: true は「人が UI で選んだ」場合。許可フォルダの外でも受け付け、以後の許可に加える。
@@ -222,9 +225,26 @@ export function resolveInWorkspace(p, { label = "path" } = {}) {
   return abs;
 }
 
-/** 入力ファイル。存在しなければエラー。 */
+/**
+ * 読み取り用の素材を解決する。存在しなければエラー。
+ *
+ * プロジェクト（いまのワークスペース）と素材の置き場所を分けられるように、
+ * 読み取りは「いまのワークスペースの中」に閉じない。相対パスはいまのワークスペースから見て
+ * 解決するが、`..` を含んでいても、絶対パスであっても、行き着く先が
+ * 許可フォルダ（listRoots）のどれかの中であれば読める。
+ *
+ * 書き込み（resolveOutput/resolveInWorkspace）はこれまで通りいまのワークスペースだけに絞ったまま。
+ * プロジェクトの操作で素材フォルダ側を書き換えてしまわないようにするための非対称。
+ */
 export function resolveInput(p) {
-  const abs = resolveInWorkspace(p, { label: "input" });
+  if (typeof p !== "string" || p.trim() === "") throw new Error("input が空です");
+  const abs = path.isAbsolute(p) ? path.resolve(p) : path.resolve(getWorkspace(), p);
+  if (!isAllowed(abs)) {
+    throw new Error(
+      `input が許可フォルダの外を指しています: ${p}\n` +
+        `使えるのは次のフォルダとその中だけです:\n  ${listRoots().join("\n  ")}`
+    );
+  }
   if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
     throw new Error(`入力ファイルが見つかりません: ${p}`);
   }
@@ -241,10 +261,25 @@ export function resolveOutput(p, { overwrite = false } = {}) {
   return abs;
 }
 
-/** 表示用にワークスペース相対パスへ戻す。 */
+/** 表示用にワークスペース相対パスへ戻す。出力（常にワークスペースの中）の表示に使う。 */
 export function toRelative(abs) {
   const rel = path.relative(getWorkspace(), abs);
   return rel === "" ? "." : rel.split(path.sep).join("/");
+}
+
+/**
+ * プロジェクトの clip.source に書き戻す用のパス。
+ *
+ * いまのワークスペースの中ならこれまで通り相対パス（既存プロジェクトと互換）。
+ * 外（別の許可フォルダにある素材）は絶対パスのまま返す — 相対にすると `..` を含んでしまい、
+ * 別のワークスペースでプロジェクトを開いたときに意味が変わる・resolveInput で拾えなくなるため。
+ */
+export function toSourcePath(abs) {
+  const workspace = getWorkspace();
+  const rel = path.relative(workspace, abs);
+  if (rel === "") return ".";
+  if (!rel.startsWith("..") && !path.isAbsolute(rel)) return rel.split(path.sep).join("/");
+  return abs;
 }
 
 /** フォルダの中のサブフォルダ一覧（UI のフォルダ選択用）。 */

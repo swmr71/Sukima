@@ -67,10 +67,34 @@ test("切り替えると相対パスの基準も移る", () => {
   assert.throws(() => ws.resolveInput("a.mp4"), /見つかりません/);
 });
 
-test("ワークスペースの外は相変わらず触れない", () => {
+test("許可フォルダの中でなら、ワークスペースの外にある素材も読める", () => {
+  // プロジェクト（ワークスペース）と素材の置き場所を分けられるように、
+  // 許可フォルダの中であれば .. をまたいだ先も読める（書き込みは resolveOutput 側で従来通り縛る）
+  fs.writeFileSync(path.join(allowed, "共通素材.mp4"), "x");
   ws.setWorkspace(inner);
-  assert.throws(() => ws.resolveInput("../a.mp4"), /ワークスペースの外/);
+  assert.equal(ws.resolveInput("../共通素材.mp4"), path.join(allowed, "共通素材.mp4"));
   ws.setWorkspace(allowed);
+});
+
+test("許可フォルダそのものの外は読めない", () => {
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "sukima-elsewhere-"));
+  fs.writeFileSync(path.join(elsewhere, "x.mp4"), "x");
+  ws.setWorkspace(inner);
+  assert.throws(() => ws.resolveInput(path.join(elsewhere, "x.mp4")), /許可フォルダの外/);
+  ws.setWorkspace(allowed);
+  fs.rmSync(elsewhere, { recursive: true, force: true });
+});
+
+test("toSourcePath はワークスペースの外なら絶対パスのまま返す", () => {
+  ws.setWorkspace(inner);
+  assert.equal(ws.toSourcePath(path.join(inner, "a.mp4")), "a.mp4");
+  assert.equal(ws.toSourcePath(path.join(allowed, "共通素材.mp4")), path.join(allowed, "共通素材.mp4"));
+  ws.setWorkspace(allowed);
+});
+
+test("rootOf は含んでいる許可フォルダを返す", () => {
+  assert.equal(ws.rootOf(path.join(inner, "a.mp4")), allowed);
+  assert.equal(ws.rootOf(path.join(os.tmpdir(), "どこか.mp4")), null);
 });
 
 test("人が選んだフォルダは別プロセスにも伝わる", async () => {

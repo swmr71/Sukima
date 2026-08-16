@@ -128,7 +128,7 @@ test("壊れたプロジェクトは 400 とメッセージを返す", async () 
 test("不正な入力は 400 とメッセージを返す", async () => {
   const res = await fetch(`${base}/api/probe?input=../secret.mp4`);
   assert.equal(res.status, 400);
-  assert.match((await res.json()).error, /ワークスペースの外/);
+  assert.match((await res.json()).error, /許可フォルダの外/);
 });
 
 test("public の外は取れない", async () => {

@@ -63,6 +63,7 @@ test("ツールが一通り公開されている", async () => {
     "restore_project",
     "save_media_notes",
     "save_project",
+    "search_media",
     "set_workspace",
   ]);
 });
@@ -124,10 +125,11 @@ test("preview: false ならプレビュー画像を付けない", async () => {
   assert.equal(res.content.filter((c) => c.type === "image").length, 0);
 });
 
-test("ワークスペース外へのアクセスはエラーとして返る", async () => {
+test("許可フォルダの外へのアクセスはエラーとして返る", async () => {
+  // 読み取りはワークスペースに閉じないが、許可フォルダの外は今まで通り拒否する
   const res = await client.callTool({ name: "probe_media", arguments: { input: "../../secret.mp4" } });
   assert.equal(res.isError, true);
-  assert.match(res.content[0].text, /ワークスペースの外/);
+  assert.match(res.content[0].text, /許可フォルダの外/);
 });
 
 test("render_project が複数ソースを合成する", async () => {

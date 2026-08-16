@@ -46,7 +46,9 @@ test("ツールが一通り公開されている", async () => {
     "add_fade",
     "add_text",
     "edit_video",
+    "get_media_notes",
     "get_workspace",
+    "index_media",
     "list_fonts",
     "list_media",
     "list_projects",
@@ -59,6 +61,7 @@ test("ツールが一通り公開されている", async () => {
     "probe_media",
     "render_project",
     "restore_project",
+    "save_media_notes",
     "save_project",
     "set_workspace",
   ]);
@@ -67,6 +70,7 @@ test("ツールが一通り公開されている", async () => {
 test("list_media がワークスペースの動画を返す", async () => {
   const result = parse(await client.callTool({ name: "list_media", arguments: {} }));
   assert.deepEqual(result.files.map((f) => f.path), ["demo.mp4"]);
+  assert.equal(result.files[0].indexed, false);
 });
 
 test("edit_video でテキストとフェードが焼き込める", async () => {
@@ -257,6 +261,80 @@ test("preview_project が合成結果を画像で返す", async () => {
   assert.equal(result.preview.times.length, 4);
   assert.equal(result.preview.grid, "2x2");
   assert.equal(result.draft.draft, true);
+});
+
+test("index_media が画面のコマと索引を作る", async () => {
+  const res = await client.callTool({
+    name: "index_media",
+    arguments: { input: "demo.mp4", interval: 1 },
+  });
+  assert.notEqual(res.isError, true, res.content[0].text);
+  assert.ok(res.content.some((c) => c.type === "image"), "コンタクトシート画像が添付されていない");
+
+  const result = parse(res);
+  assert.equal(result.source, "demo.mp4");
+  assert.ok(result.scenes.length >= 2, `1秒素材で interval=1 なら複数コマのはず: ${result.scenes.length}`);
+  assert.ok(result.scenes.every((s) => s.description === null));
+  assert.equal(result.path, ".sukima/media/demo.mp4.json");
+
+  // 一覧にも索引ありと出る
+  const media = parse(await client.callTool({ name: "list_media", arguments: {} }));
+  assert.equal(media.files.find((f) => f.path === "demo.mp4").indexed, true);
+});
+
+test("save_media_notes で画面の説明を書き込める", async () => {
+  const before = parse(await client.callTool({ name: "get_media_notes", arguments: { input: "demo.mp4" } }));
+  const time = before.scenes[0].time;
+
+  const res = await client.callTool({
+    name: "save_media_notes",
+    arguments: { input: "demo.mp4", scenes: [{ time, description: "カラーバーが表示されている" }] },
+  });
+  assert.notEqual(res.isError, true, res.content[0].text);
+
+  const after = parse(await client.callTool({ name: "get_media_notes", arguments: { input: "demo.mp4" } }));
+  assert.equal(after.scenes[0].description, "カラーバーが表示されている");
+  // 触っていないコマはそのまま
+  assert.equal(after.scenes.length, before.scenes.length);
+});
+
+test("無い time を指定するとエラーになる", async () => {
+  const res = await client.callTool({
+    name: "save_media_notes",
+    arguments: { input: "demo.mp4", scenes: [{ time: 9999, description: "x" }] },
+  });
+  assert.equal(res.isError, true);
+  assert.match(res.content[0].text, /索引にありません/);
+});
+
+test("index_media をやり直しても書いた説明は保持される", async () => {
+  await client.callTool({ name: "index_media", arguments: { input: "demo.mp4", interval: 1 } });
+  const after = parse(await client.callTool({ name: "get_media_notes", arguments: { input: "demo.mp4" } }));
+  assert.equal(after.scenes[0].description, "カラーバーが表示されている");
+});
+
+test("索引の無い素材で get_media_notes を呼ぶとエラーになる", async () => {
+  const res = await client.callTool({ name: "get_media_notes", arguments: { input: "second.mp4" } });
+  assert.equal(res.isError, true);
+  assert.match(res.content[0].text, /索引がありません/);
+});
+
+test("index_media は音声があってモデルが無ければ案内して画面の索引だけ作る", async () => {
+  if (process.env.SUKIMA_WHISPER_MODEL) return; // モデルがある環境では別の結果になる
+
+  await ffmpeg([
+    "-hide_banner", "-nostdin", "-y",
+    "-f", "lavfi", "-i", "testsrc=size=320x240:rate=15:duration=2",
+    "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+    "-c:a", "aac", "-shortest",
+    path.join(workspace, "with-audio.mp4"),
+  ]);
+
+  const res = await client.callTool({ name: "index_media", arguments: { input: "with-audio.mp4", interval: 1 } });
+  const result = parse(res);
+  assert.equal(result.transcript, null);
+  assert.match(result.note, /文字起こしモデルが見つかりません/);
 });
 
 test("作業フォルダを切り替えられる（許可された中だけ）", async () => {

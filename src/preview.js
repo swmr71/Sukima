@@ -112,15 +112,10 @@ function addSuffix(p, suffix) {
 }
 
 /**
- * 動画全体を等間隔にサンプリングして1枚のコンタクトシートにする。簡易タイムライン。
+ * 指定した時刻の並びを1枚のコンタクトシートにする。
+ * buildTimeline（等間隔サンプリング）と buildSceneSheet（15秒ごとなど任意の時刻）が共用する。
  */
-export async function buildTimeline({ input, count = 8, columns = 4, thumbWidth = 240, save }) {
-  const inAbs = resolveInput(input);
-  const info = await probe(inAbs);
-  if (!info.hasVideo) throw new Error(`映像トラックがありません: ${input}`);
-  const duration = info.duration ?? 0;
-
-  const times = sampleTimes(duration, count);
+async function tileFrames({ inAbs, times, columns, thumbWidth, save, info, input, duration }) {
   const cols = Math.min(columns, times.length);
   const rows = Math.ceil(times.length / cols);
   const fontFile = resolveFont();
@@ -176,4 +171,30 @@ export async function buildTimeline({ input, count = 8, columns = 4, thumbWidth 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+}
+
+/**
+ * 動画全体を等間隔にサンプリングして1枚のコンタクトシートにする。簡易タイムライン。
+ */
+export async function buildTimeline({ input, count = 8, columns = 4, thumbWidth = 240, save }) {
+  const inAbs = resolveInput(input);
+  const info = await probe(inAbs);
+  if (!info.hasVideo) throw new Error(`映像トラックがありません: ${input}`);
+  const duration = info.duration ?? 0;
+
+  const times = sampleTimes(duration, count);
+  return tileFrames({ inAbs, times, columns, thumbWidth, save, info, input, duration });
+}
+
+/**
+ * 指定した時刻の並びを1枚のコンタクトシートにする。
+ * index_media が interval 秒ごとの画面を AI に見せるときに使う
+ * （等間隔サンプリングの buildTimeline と違い、時刻を外から渡す）。
+ */
+export async function buildSceneSheet({ input, times, columns = 4, thumbWidth = 240 }) {
+  const inAbs = resolveInput(input);
+  const info = await probe(inAbs);
+  if (!info.hasVideo) throw new Error(`映像トラックがありません: ${input}`);
+  const duration = info.duration ?? 0;
+  return tileFrames({ inAbs, times, columns, thumbWidth, save: null, info, input, duration });
 }

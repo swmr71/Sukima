@@ -10,10 +10,12 @@ import { renderProject, renderProjectDraft } from "./compose.js";
 import { renderEdit } from "./edit.js";
 import { probe } from "./ffmpeg.js";
 import { listVersions, readPreviousVersion, readVersion } from "./history.js";
+import { hasMediaIndex, mergeScenes, readMediaIndex, sceneTimes, writeMediaIndex } from "./mediaIndex.js";
 import { applyPatch } from "./patch.js";
-import { buildTimeline, previewFrames } from "./preview.js";
+import { buildSceneSheet, buildTimeline, previewFrames } from "./preview.js";
 import { FIT_MODES } from "./project.js";
 import { DEFAULT_PROJECT, listProjects, readProject, restoreProject, writeProject } from "./store.js";
+import { isAvailable as isTranscribeAvailable, transcribe } from "./transcribe.js";
 import { listFontFiles, resolveFont } from "./fonts.js";
 import { POSITION_NAMES } from "./filters.js";
 import { getWorkspace, listRoots, resolveInput, resolveInWorkspace, setWorkspace, toRelative } from "./workspace.js";
@@ -112,7 +114,8 @@ tool(
       .filter((e) => e.isFile() && MEDIA_EXT.has(path.extname(e.name).toLowerCase()))
       .map((e) => {
         const full = path.join(abs, e.name);
-        return { path: toRelative(full), sizeBytes: fs.statSync(full).size };
+        const rel = toRelative(full);
+        return { path: rel, sizeBytes: fs.statSync(full).size, indexed: hasMediaIndex(rel) };
       });
     return { workspace: getWorkspace(), dir, count: files.length, files };
   }
@@ -155,6 +158,123 @@ tool(
     inputSchema: { input: z.string().describe("ワークスペース内の動画ファイルパス") },
   },
   async ({ input }) => ({ input, ...(await probe(resolveInput(input))) })
+);
+
+tool(
+  "index_media",
+  {
+    title: "素材の索引を作る（ナレーション準備）",
+    description:
+      "ナレーション原稿を書く前に、素材の中身を索引にしておく。" +
+      "interval 秒ごとに区切った画面をコンタクトシートで返すので、見た内容を save_media_notes で書き添える。" +
+      "音声の文字起こしモデルが用意されていれば（SUKIMA_WHISPER_MODEL）自動でここに入る。" +
+      "既に索引があれば、書いた説明を保持したまま作り直す。索引は .sukima/media/ に素材ごとに保存される。",
+    inputSchema: {
+      input: z.string().describe("ワークスペース内の動画ファイルパス"),
+      interval: z.number().positive().max(300).optional().describe("画面を区切る間隔（秒）。既定 15"),
+      transcribe: z.boolean().optional().describe("音声の文字起こしを試みるか。既定 true（モデルが無ければ自動でスキップ）"),
+      language: z.string().optional().describe("文字起こしの言語。既定 ja（auto で自動検出）"),
+    },
+  },
+  async ({ input, interval = 15, transcribe: wantTranscribe = true, language = "ja" }) => {
+    const inAbs = resolveInput(input);
+    const info = await probe(inAbs);
+    if (!info.hasVideo) throw new Error(`映像トラックがありません: ${input}`);
+
+    const previous = readMediaIndex(input);
+    const times = sceneTimes(info.duration ?? 0, interval);
+    const scenes = mergeScenes(times, previous?.scenes);
+
+    let transcript = previous?.transcript ?? null;
+    let transcriptNote;
+    if (wantTranscribe && info.hasAudio) {
+      if (isTranscribeAvailable()) {
+        transcript = await transcribe(inAbs, { language });
+      } else {
+        transcriptNote =
+          "文字起こしモデルが見つかりません（SUKIMA_WHISPER_MODEL で ggml 形式のモデルを指定してください）。" +
+          "画面の説明だけで索引を作りました。";
+      }
+    }
+
+    const index = {
+      source: input,
+      indexedAt: new Date().toISOString(),
+      duration: info.duration,
+      resolution: info.width ? `${info.width}x${info.height}` : null,
+      hasAudio: info.hasAudio,
+      interval,
+      scenes,
+      transcript,
+    };
+    const saved = writeMediaIndex(input, index);
+
+    const sheet = await buildSceneSheet({ input, times, columns: Math.min(4, times.length), thumbWidth: 220 });
+    return {
+      ...index,
+      path: saved.path,
+      note:
+        transcriptNote ??
+        "コンタクトシートの各コマが scenes の time に対応する。見た内容を save_media_notes で書き添えてください。",
+      images: [sheet.base64],
+    };
+  }
+);
+
+tool(
+  "save_media_notes",
+  {
+    title: "素材の索引に書き込む",
+    description:
+      "index_media で作った索引に、画面の説明や文字起こしの手直しを書き込む。" +
+      "scenes は time が一致するものだけ更新する（無い time を渡すとエラーになる）。",
+    inputSchema: {
+      input: z.string().describe("ワークスペース内の動画ファイルパス"),
+      scenes: z
+        .array(z.object({ time: z.number(), description: z.string() }))
+        .optional()
+        .describe('[{"time":15,"description":"海辺を歩く後ろ姿、逆光"}]'),
+      transcript: z
+        .object({ text: z.string(), segments: z.array(z.object({ start: z.number(), end: z.number(), text: z.string() })).optional() })
+        .optional()
+        .describe("文字起こしを手直しした場合に上書きする"),
+    },
+  },
+  ({ input, scenes, transcript }) => {
+    const index = readMediaIndex(input);
+    if (!index) throw new Error(`索引がありません: ${input}（先に index_media を呼んでください）`);
+
+    if (scenes) {
+      const byTime = new Map(index.scenes.map((s) => [s.time, s]));
+      for (const { time, description } of scenes) {
+        const target = byTime.get(time);
+        if (!target) {
+          throw new Error(
+            `time=${time} は索引にありません（あるのは ${index.scenes.map((s) => s.time).join(", ")}）`
+          );
+        }
+        target.description = description;
+      }
+    }
+    if (transcript) index.transcript = { ...index.transcript, ...transcript };
+
+    const saved = writeMediaIndex(input, index);
+    return { ...index, path: saved.path };
+  }
+);
+
+tool(
+  "get_media_notes",
+  {
+    title: "素材の索引を読む",
+    description: "index_media で作った索引（画面の説明・文字起こし）を画像なしで読む。ナレーションを書くときに使う。",
+    inputSchema: { input: z.string().describe("ワークスペース内の動画ファイルパス") },
+  },
+  ({ input }) => {
+    const index = readMediaIndex(input);
+    if (!index) throw new Error(`索引がありません: ${input}（先に index_media を呼んでください）`);
+    return index;
+  }
 );
 
 tool(

@@ -110,6 +110,9 @@ claude mcp add sukima -e SUKIMA_WORKSPACE=C:/path/to/videos -- node C:/path/to/S
 | `set_workspace` | 作業フォルダを切り替える（許可された範囲内のみ） |
 | `preview_timeline` | 動画全体を等間隔に抜き出した簡易タイムラインを**画像で**返す |
 | `preview_frame` | 指定した時刻のフレームを**画像で**返す |
+| `index_media` | **ナレーション用の素材索引を作る**（画面のコマ出しと、可能なら文字起こし） |
+| `save_media_notes` | 索引に画面の説明や文字起こしの手直しを書き込む |
+| `get_media_notes` | 索引を読む（ナレーション原稿を書くときに参照する） |
 | `list_fonts` | 使えるフォントを一覧する |
 | `add_text` | テキストを焼き込む |
 | `add_fade` | 頭と尻にフェードをかける（音声も追従） |
@@ -146,6 +149,47 @@ claude mcp add sukima -e SUKIMA_WORKSPACE=C:/path/to/videos -- node C:/path/to/S
 ```
 
 `save` を渡せば画像をワークスペースにも保存できるので、人間が確認することもできます。
+
+## ナレーション用の素材索引
+
+ナレーション原稿を書くたびに動画を頭から見返すのは高くつきます。
+`index_media` は素材ごとに `.sukima/media/<相対パス>.json` を作り、一度書いた内容を使い回せるようにします。
+
+```
+index_media(input, interval: 15)
+  → interval 秒ごとに区切った画面をコンタクトシートで返す
+  → 音声があり、文字起こしモデルが用意されていれば自動で書き起こす
+  → AI は返ってきたコマを見て、save_media_notes で「何が写っているか」を書き添える
+  → 以後は get_media_notes を読むだけで、動画を見返さずナレーションを書ける
+```
+
+- **画面の説明は AI が書きます。** ソフト側は「何が写っているか」までは判定しません。
+  コマ出しと保存の器を用意するだけで、中身の判断は他の機能と同じくAI(あなた)に委ねています。
+- **文字起こしはローカルで完結します。** この FFmpeg ビルドに組み込まれた `whisper` フィルタ（whisper.cpp）を使うので、
+  音声を外部サービスへ送りません。ただし ggml 形式のモデルファイルが要り、`SUKIMA_WHISPER_MODEL` で指定します。
+  モデルが無ければ、その旨を `note` で案内して画面の索引だけを作ります（エラーにはしません）。
+  モデルは自動ではダウンロードしません（何十〜何百 MB かをネットワークから取ってくる操作になるため）。
+- **やり直しても書いた説明は消えません。** 同じ `time` のコマなら `mergeScenes` が保持します。
+  `interval` を変えて時刻がずれた場合は、ずれた分だけ新規（`null`）になります。
+- 索引は動画そのものを含まないので、後述の「履歴と『戻る』」と同じく git 管理と相性が良いです。
+
+```jsonc
+// .sukima/media/海.mp4.json
+{
+  "source": "海.mp4",
+  "duration": 12.4,
+  "hasAudio": true,
+  "interval": 15,
+  "scenes": [
+    { "time": 0, "description": "波打ち際を歩く後ろ姿、逆光" }
+  ],
+  "transcript": {
+    "engine": "whisper.cpp",
+    "segments": [{ "start": 1.2, "end": 3.4, "text": "今日は海に来ました" }],
+    "text": "今日は海に来ました"
+  }
+}
+```
 
 ## 複数ソースとレイヤー
 
@@ -337,6 +381,7 @@ git が入っていない環境では履歴は無効になりますが、編集�
 | `SUKIMA_FFMPEG` | `ffmpeg` | ffmpeg のパス |
 | `SUKIMA_FFPROBE` | `ffprobe` | ffprobe のパス |
 | `SUKIMA_FONT_DIR` | - | フォント検索先を追加する |
+| `SUKIMA_WHISPER_MODEL` | - | 文字起こし用の whisper.cpp モデル（ggml 形式）のパス。未指定なら文字起こしはスキップする |
 | `SUKIMA_HOST` | `127.0.0.1` | Web UI の待ち受けアドレス |
 | `SUKIMA_PORT` | `5173` | Web UI のポート |
 
@@ -400,6 +445,8 @@ src/
   edit.js       単一ソースの編集（入力検証 → FFmpeg 呼び出し）
   text.js       テキスト指定の正規化（単一ソースと合成で共用）
   preview.js    タイムライン／フレームの切り出し（AIに見せる画像）
+  mediaIndex.js 素材ごとの索引（.sukima/media/）
+  transcribe.js 文字起こし（whisper.cpp フィルタ）
   filters.js    フィルタグラフ組み立て（純粋関数）
   ffmpeg.js     ffmpeg / ffprobe の起動
   fonts.js      フォント探索
